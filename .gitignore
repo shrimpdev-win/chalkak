@@ -1,0 +1,26 @@
+# Build output (installers are distributed only via https://shrimpdev.win)
+dist/
+*.exe
+*.msi
+*.zip
+*.sha256
+*.build-lock
+*.bak
+*.pdb
+
+# Internal design drafts
+시안/
+
+# Logs and local files
+*.log
+.env*
+*.local
+
+# Editors and OS
+.vscode/
+.idea/
+.vs/
+*.suo
+*.user
+.DS_Store
+Thumbs.db
