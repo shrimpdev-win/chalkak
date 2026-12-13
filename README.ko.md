@@ -89,7 +89,7 @@ Windows 10·11에 기본으로 들어 있는 .NET Framework 4.x의 C# 컴파일�
 
 소스는 본체가 `src\Chalkak.cs`, 설치 프로그램이 `src\Setup.cs`, 언어 표가 `src\Lang.cs`입니다. 문구를 더할 때는 `src\Lang.cs`의 `Fill()` 표에 `Add("키", "English", "한국어", "简体中文", "日本語");` 한 줄을 넣으면 됩니다. `.\build.ps1 -Debug`로 디버그 빌드(`dist\debug.exe`, `dist\debug-setup.exe`)를 만들고, `dist\debug.exe --render <폴더>`로 창을 띄우지 않고 각 화면을 PNG로 저장해 확인할 수 있습니다. `dist\찰칵.exe`를 실행 중이면 먼저 끝내야 빌드됩니다.
 
-설정은 `%AppData%\Chalkak\settings.txt`에 저장되며 인터넷 연결을 사용하지 않습니다. 기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md), 보안 문제 신고는 [SECURITY.md](SECURITY.md)를 참고하세요.
+설정은 `%AppData%\Chalkak\settings.txt`에 저장되며 인터넷 연결을 사용하지 않습니다. 기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md), 보안 문제 신고는 [SECURITY.md](SECURITY.md), Windows 코드 서명 정책은 [CODE_SIGNING.md](CODE_SIGNING.md)를 참고하세요.
 
 ## 라이선스
 

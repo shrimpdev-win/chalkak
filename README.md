@@ -99,7 +99,7 @@ Requirements: Windows 10 or 11. Chalkak is compiled with the C# compiler that sh
 
 `.\build.ps1 -Debug` builds `dist\debug.exe` and `dist\debug-setup.exe`. Run `dist\debug.exe --render <folder>` to save every screen as PNG in all four languages without opening a window. Quit a running `dist\찰칵.exe` before building.
 
-Settings are stored in `%AppData%\Chalkak\settings.txt`. See [CONTRIBUTING.md](CONTRIBUTING.md) to send a change and [SECURITY.md](SECURITY.md) to report a vulnerability.
+Settings are stored in `%AppData%\Chalkak\settings.txt`. See [CONTRIBUTING.md](CONTRIBUTING.md) to send a change, [SECURITY.md](SECURITY.md) to report a vulnerability, and [CODE_SIGNING.md](CODE_SIGNING.md) for our Windows code signing policy (SignPath Foundation).
 
 ## License
 
