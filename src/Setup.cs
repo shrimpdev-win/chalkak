@@ -26,8 +26,8 @@ using Chalkak;
 [assembly: AssemblyDescription("Chalkak Setup - installs Chalkak for the current user")]
 [assembly: AssemblyCompany("shrimpdev")]
 [assembly: AssemblyCopyright("Copyright © 2026 shrimpdev. GPL-3.0-only.")]
-[assembly: AssemblyVersion("1.1.2.0")]
-[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace ChalkakSetup
 {
@@ -155,7 +155,7 @@ namespace ChalkakSetup
         sealed class Changes
         {
             readonly Stack<Action> undo = new Stack<Action>();
-            readonly List<string> retired = new List<string>();
+            readonly Dictionary<string, string> retired = new Dictionary<string, string>();
             readonly List<RegistryKey> keys = new List<RegistryKey>();
 
             public static void Apply(Action<Changes> operation)
@@ -175,7 +175,8 @@ namespace ChalkakSetup
                         if (errors.Count > 1) throw new AggregateException(errors);
                         throw;
                     }
-                    foreach (string backup in changes.retired) File.Delete(backup);
+                    foreach (KeyValuePair<string, string> backup in changes.retired)
+                        DiscardTemp(backup.Key, backup.Value);
                 }
                 finally { foreach (RegistryKey key in changes.keys) key.Dispose(); }
             }
@@ -224,9 +225,10 @@ namespace ChalkakSetup
                 FileAttributes attributes = File.GetAttributes(path);
                 if ((attributes & (FileAttributes.ReadOnly | FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                     throw new IOException(L.F("setup_occupied", path));
+                string identity = deleteAtCommit ? ReadTempIdentity(path) : null;
                 File.Move(path, backup);
                 undo.Push(delegate { File.Move(backup, path); });
-                if (deleteAtCommit) retired.Add(backup);
+                if (identity != null) retired.Add(backup, identity);
             }
 
             public void PublishLink(string temp, string path)
@@ -370,6 +372,7 @@ namespace ChalkakSetup
             if (!NeedsShortcut(dir)) return;
             changes.EnsureDirectory(dir);
             string temp = LinkPath(dir, Guid.NewGuid().ToString("N"));
+            string identity = null;
             try
             {
                 IShellLinkW link = (IShellLinkW)new ShellLink();
@@ -381,10 +384,15 @@ namespace ChalkakSetup
                     ((IPersistFile)link).Save(temp, true);
                 }
                 finally { Marshal.FinalReleaseComObject(link); }
+                identity = ReadTempIdentity(temp);
                 if (!IsAppLink(temp)) throw new IOException(L.F("setup_link_failed", dir));
                 changes.PublishLink(temp, LinkPath(dir, DisplayName));
+                temp = null;
             }
-            finally { File.Delete(temp); }
+            finally
+            {
+                if (temp != null && identity != null) TryDiscardRecordedTemp(temp, identity);
+            }
         }
 
         static string NewTempPath()
@@ -392,37 +400,51 @@ namespace ChalkakSetup
             return Path.Combine(Dir, Guid.NewGuid().ToString("N") + ".tmp");
         }
 
-        static string StageFile(Stream source)
+        static string StageFile(Stream source, out string identity)
         {
             string temp = NewTempPath();
-            FileStream output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write);
+            SafeFileHandle original = null;
             try
             {
-                using (output) source.CopyTo(output);
+                using (FileStream output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+                {
+                    // Pin the created file while the writer is exclusive. Read its final timestamps after close.
+                    original = OpenTempMetadata(temp);
+                    source.CopyTo(output);
+                }
+                identity = TempIdentity(original);
                 return temp;
             }
             catch
             {
-                File.Delete(temp);
+                if (original != null) DiscardTemp(temp, TempIdentity(original));
                 throw;
             }
+            finally { if (original != null) original.Dispose(); }
         }
 
         static void InstallImages(Stream app)
         {
-            string stagedApp = StageFile(app);
+            string appIdentity, setupIdentity = null;
+            string stagedApp = StageFile(app, out appIdentity);
             string stagedSetup = null;
             string backup = NewTempPath();
             try
             {
                 if (!SamePath(Application.ExecutablePath, UninstallerPath))
                     using (Stream self = File.OpenRead(Application.ExecutablePath))
-                        stagedSetup = StageFile(self);
+                        stagedSetup = StageFile(self, out setupIdentity);
 
+                string backupIdentity = ReadTempIdentity(ExePath);
                 ReplaceFile(stagedApp, ExePath, backup);
+                stagedApp = null;
                 try
                 {
-                    if (stagedSetup != null) ReplaceFile(stagedSetup, UninstallerPath, null);
+                    if (stagedSetup != null)
+                    {
+                        ReplaceFile(stagedSetup, UninstallerPath, null);
+                        stagedSetup = null;
+                    }
                 }
                 catch
                 {
@@ -431,12 +453,12 @@ namespace ChalkakSetup
                     else File.Delete(ExePath);
                     throw;
                 }
-                File.Delete(backup);
+                DiscardTemp(backup, backupIdentity);
             }
             finally
             {
-                File.Delete(stagedApp);
-                if (stagedSetup != null) File.Delete(stagedSetup);
+                if (stagedApp != null) DiscardTemp(stagedApp, appIdentity);
+                if (stagedSetup != null) DiscardTemp(stagedSetup, setupIdentity);
             }
         }
 
@@ -445,6 +467,126 @@ namespace ChalkakSetup
             FileMode mode, uint flags, IntPtr template);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetFileInformationByHandle(SafeFileHandle file, int infoClass, ref byte disposition, uint size);
+
+        const string PendingCleanupKey = @"Software\Chalkak\PendingCleanup";
+        const uint OpenReparsePoint = 0x00200000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileInformation
+        {
+            public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+            public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation info);
+
+        static string TempIdentity(SafeFileHandle file)
+        {
+            FileInformation info;
+            if (file.IsInvalid || !GetFileInformationByHandle(file, out info) ||
+                (info.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
+                (info.IndexHigh == 0 && info.IndexLow == 0)) return null;
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "{0:X8}{1:X8}{2:X8}-{3:X8}{4:X8}-{5:X8}{6:X8}-{7:X8}{8:X8}",
+                info.Volume, info.IndexHigh, info.IndexLow, info.CreationHigh, info.CreationLow,
+                info.WriteHigh, info.WriteLow, info.SizeHigh, info.SizeLow);
+        }
+
+        static SafeFileHandle OpenTempMetadata(string path)
+        {
+            return CreateFile(path, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero,
+                FileMode.Open, OpenReparsePoint, IntPtr.Zero);
+        }
+
+        static string ReadTempIdentity(string path)
+        {
+            using (SafeFileHandle file = OpenTempMetadata(path)) return TempIdentity(file);
+        }
+
+        // Immediate cleanup and retries both verify and delete through the same handle.
+        static void DiscardTemp(string path, string identity)
+        {
+            if (identity == null) return;
+            try
+            {
+                if (TryDiscardRecordedTemp(path, identity)) return;
+                using (RegistryKey pending = Registry.CurrentUser.CreateSubKey(PendingCleanupKey))
+                    pending.SetValue(path, identity, RegistryValueKind.String);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Security.SecurityException) { }
+        }
+
+        static bool IsGeneratedTempPath(string path)
+        {
+            // Match the exact directory and generated basename before opening anything.
+            if (string.IsNullOrEmpty(path) || !path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return false;
+            int slash = path.LastIndexOf('\\');
+            if (slash <= 0) return false;
+            string fileName = path.Substring(slash + 1);
+            string name = fileName.Substring(0, fileName.Length - ".tmp".Length);
+            bool retiredInstaller = name.StartsWith("Chalkak-", StringComparison.Ordinal);
+            if (retiredInstaller) name = name.Substring("Chalkak-".Length);
+            Guid id;
+            if (!Guid.TryParseExact(name, "N", out id) || !SamePath(name, id.ToString("N"))) return false;
+            if (retiredInstaller) return SamePath(path, Path.Combine(Path.GetDirectoryName(Dir), fileName));
+            return SamePath(path, Path.Combine(Dir, fileName)) || SamePath(path, Path.Combine(StartMenuDir, fileName)) ||
+                SamePath(path, Path.Combine(DesktopDir, fileName));
+        }
+
+        // Return true when this receipt can be removed (deleted, already gone, or replaced).
+        static bool TryDiscardRecordedTemp(string path, string expected)
+        {
+            using (SafeFileHandle file = CreateFile(path, 0x80010000, FileShare.Read, IntPtr.Zero,
+                FileMode.Open, OpenReparsePoint, IntPtr.Zero))
+            {
+                if (file.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    return error == 2 || error == 3;
+                }
+                string identity = TempIdentity(file);
+                if (identity == null) return false;
+                if (identity != expected) return true;
+                byte delete = 1;
+                return SetFileInformationByHandle(file, 4, ref delete, 1);
+            }
+        }
+
+        static void RetryDiscardedTemps()
+        {
+            try
+            {
+                using (RegistryKey pending = Registry.CurrentUser.OpenSubKey(PendingCleanupKey, true))
+                {
+                    if (pending == null) return;
+                    foreach (string path in pending.GetValueNames())
+                    {
+                        try
+                        {
+                            if (IsGeneratedTempPath(path) && pending.GetValueKind(path) == RegistryValueKind.String)
+                            {
+                                string identity = pending.GetValue(path, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                                if (identity != null && System.Text.RegularExpressions.Regex.IsMatch(identity,
+                                    @"\A[0-9A-F]{24}(-[0-9A-F]{16}){3}\z") && !TryDiscardRecordedTemp(path, identity))
+                                    continue;
+                            }
+                            pending.DeleteValue(path, false);
+                        }
+                        catch (IOException) { }
+                        catch (ArgumentException) { }
+                        catch (UnauthorizedAccessException) { }
+                        catch (System.Security.SecurityException) { }
+                    }
+                }
+            }
+            catch (ArgumentException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Security.SecurityException) { }
+        }
 
         static void CleanRetiredCopies()
         {
@@ -595,8 +737,13 @@ namespace ChalkakSetup
                     if (File.Exists(UninstallerPath)) changes.Retire(UninstallerPath, retired, !runningSelf);
                     Registry.CurrentUser.DeleteSubKey(UninstallKey, false);
                 });
-                if (Directory.Exists(Dir) && Directory.GetFileSystemEntries(Dir).Length == 0)
-                    Directory.Delete(Dir);
+                try
+                {
+                    if (Directory.Exists(Dir) && Directory.GetFileSystemEntries(Dir).Length == 0)
+                        Directory.Delete(Dir);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
             catch
             {
@@ -614,7 +761,7 @@ namespace ChalkakSetup
             {
                 try { if (!mutex.WaitOne(0)) throw new IOException(L.T("setup_busy")); }
                 catch (AbandonedMutexException) { } // We now own it and can retry the interrupted operation.
-                try { operation(); }
+                try { RetryDiscardedTemps(); operation(); }
                 finally { mutex.ReleaseMutex(); }
             }
         }

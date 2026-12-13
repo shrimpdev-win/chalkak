@@ -242,7 +242,7 @@ namespace Chalkak
 
         static void Add(string key, string en, string ko, string zh, string ja)
         {
-            table0[key] = new string[] { en, ko, zh, ja };
+            table0.Add(key, new string[] { en, ko, zh, ja });
         }
 
         static void Fill()
@@ -356,6 +356,73 @@ namespace Chalkak
             Add("setup_busy", "Another Chalkak setup is running. Try again when it finishes.", "다른 찰칵 설치 프로그램이 끝난 뒤 다시 시도해 주세요.", "另一个 Chalkak 安装程序正在运行。请在其完成后重试。", "別の Chalkak セットアップが実行中です。終了後にもう一度お試しください。");
 
             // ── 추가: 워커 3 끝 ─────────────────────────────────────
+
+            // ── OCR · v1.2 업그레이드 ──
+            Add("menu_ocr_screen", "Copy text from screen", "화면 글자 복사", "复制屏幕文字", "画面の文字をコピー");
+            Add("menu_ocr_image", "Copy text from this image", "이 그림의 글자 복사", "复制此图中的文字", "この画像の文字をコピー");
+            Add("menu_ocr_last", "Copy text from last capture", "마지막 그림의 글자 복사", "复制上次截图中的文字", "直前の画像の文字をコピー");
+            Add("menu_ocr_lang", "Copy text in another language", "다른 언어로 글자 복사", "用其他语言复制文字", "別の言語で文字をコピー");
+            Add("menu_recopy", "Copy image again", "그림 다시 복사", "重新复制图片", "画像をもう一度コピー");
+            Add("menu_recent", "Recent captures", "최근 캡처", "最近截图", "最近のキャプチャ");
+            Add("overlay_hint_ocr", "Drag for an area  ·  Click for a window  ·  T text  ·  Esc cancel", "끌면 영역  ·  누르면 창  ·  T 글자  ·  Esc 취소", "拖动选区域  ·  点击选窗口  ·  T 文字  ·  Esc 取消", "ドラッグで範囲  ·  クリックでウィンドウ  ·  T 文字  ·  Esc でキャンセル");
+            Add("overlay_hint_text_mode", "Text mode  ·  Drag or click to copy text  ·  T image  ·  Esc cancel", "글자 복사  ·  끌거나 눌러 글자 복사  ·  T 그림  ·  Esc 취소", "文字模式  ·  拖动或点击复制文字  ·  T 图片  ·  Esc 取消", "文字モード  ·  ドラッグ・クリックでコピー  ·  T 画像  ·  Esc でキャンセル");
+            Add("overlay_hint_nudge", "Arrows move  ·  Shift+Arrows resize  ·  Enter capture  ·  Esc cancel", "화살표 이동  ·  Shift+화살표 크기  ·  Enter 확정  ·  Esc 취소", "方向键移动  ·  Shift+方向键调大小  ·  Enter 确认  ·  Esc 取消", "矢印で移動  ·  Shift+矢印で調整  ·  Enter で確定  ·  Esc でキャンセル");
+            Add("overlay_text_badge", "Text", "글자", "文字", "文字");
+            Add("ocr_reading", "Reading text…", "글자를 읽는 중…", "正在识别文字…", "文字を読み取り中…");
+            Add("ocr_reading_short", "Reading", "읽는 중", "识别中", "読取中");
+            Add("ocr_copied", "Text copied ({0})", "글자를 복사했어요 ({0}자)", "已复制文字（{0} 字）", "文字をコピーしました（{0}文字）");
+            Add("ocr_no_text", "No text found", "글자를 찾지 못했어요", "未找到文字", "文字が見つかりません");
+            Add("ocr_no_text_short", "No text", "글자 없음", "无文字", "文字なし");
+            Add("ocr_copy_failed", "Couldn't copy text", "글자를 복사하지 못했어요", "无法复制文字", "文字をコピーできません");
+            Add("ocr_no_lang", "Add an OCR language in Windows", "Windows에서 글자 인식 언어를 추가해 주세요", "请在 Windows 中添加文字识别语言", "Windows で文字認識言語を追加してください");
+            Add("ocr_unavailable", "Text recognition is unavailable here", "이 환경에서는 글자를 읽을 수 없어요", "当前环境不支持文字识别", "この環境では文字を認識できません");
+            Add("ocr_failed", "Couldn't read text", "글자를 읽지 못했어요", "文字识别失败", "文字を読み取れませんでした");
+            Add("ocr_busy", "Still reading previous text…", "이전 글자를 읽고 있어요…", "正在识别上一段文字…", "前の文字を読み取り中です…");
+            Add("image_missing", "Couldn't open the saved image", "저장된 원본 그림을 열 수 없어요", "无法打开已保存的原图", "保存済みの画像を開けません");
+            Add("image_recopied", "Image copied", "그림을 다시 복사했어요", "已重新复制图片", "画像をコピーしました");
+            Add("save_busy", "Saving previous captures…", "이전 캡처를 저장하는 중이에요…", "正在保存之前的截图…", "前のキャプチャを保存中です…");
+            Add("save_failed_short", "Not saved", "저장 실패", "保存失败", "保存失敗");
+            Add("copy_failed_short", "Not copied", "복사 실패", "复制失败", "コピー失敗");
+            Add("preview_tip_v2", "Click to open, drag to share, or right-click for text/copy", "누르면 열기, 끌면 첨부, 오른쪽 버튼으로 글자·그림 복사", "点击打开，拖动分享，右键复制文字或图片", "クリックで開く・ドラッグで共有・右クリックで文字や画像をコピー");
+            Add("row_hk_ocr", "Text capture shortcut", "글자 복사 단축키", "文字提取快捷键", "文字抽出のキー");
+            Add("row_ocr_lang", "Text recognition language", "글자 인식 언어", "文字识别语言", "文字認識言語");
+            Add("hk_unassigned", "Unassigned", "미지정", "未设置", "未設定");
+            Add("hk_clear_hint", "Press keys (Backspace to clear)", "새 키 입력 (Backspace 해제)", "请按新键（Backspace 清除）", "キーを押す（Backspace で解除）");
+            Add("ocr_lang_auto", "Windows default", "Windows 기본값", "Windows 默认", "Windows 既定");
+            Add("ocr_lang_auto_named", "Windows default ({0})", "Windows 기본값 ({0})", "Windows 默认（{0}）", "Windows 既定（{0}）");
+            Add("ocr_lang_install", "Add in Windows Settings…", "Windows 언어 설정 열기…", "打开 Windows 语言设置…", "Windows の言語設定を開く…");
+            Add("ocr_lang_unsupported", "Unavailable", "지원 안 됨", "不支持", "利用不可");
+            Add("ocr_lang_loading", "Checking…", "확인 중…", "检查中…", "確認中…");
+
+            // ── 3탭 설정 · 버튼 선택 · .txt 저장 ──
+            Add("tab_capture", "Capture · Window", "캡처 · 창", "截图 · 窗口", "キャプチャ・窓");
+            Add("tab_buttons", "Buttons", "표시 버튼", "显示按钮", "表示ボタン");
+            Add("tab_ocr", "Text (OCR)", "글자 (OCR)", "文字 (OCR)", "文字 (OCR)");
+            Add("btn_target_main", "Main window", "일반 창", "主窗口", "通常ウィンドウ");
+            Add("btn_target_mini", "Mini mode", "미니 모드", "迷你模式", "ミニモード");
+            Add("btn_preview_label", "Button bar preview", "버튼 막대 미리보기", "按钮栏预览", "ボタンバーのプレビュー");
+            Add("btn_capture_fixed", "Capture (required)", "영역 캡처 (필수)", "区域截图（必选）", "範囲キャプチャ（必須）");
+            Add("btn_ocr", "Extract text (OCR)", "글자 추출 (OCR)", "提取文字 (OCR)", "文字を抽出 (OCR)");
+            Add("btn_screen", "Full monitor", "모니터 전체", "整个显示器", "モニター全体");
+            Add("btn_folder", "Save folder", "저장 폴더", "保存文件夹", "保存フォルダー");
+            Add("btn_recopy", "Copy image again", "그림 다시 복사", "重新复制图片", "画像を再コピー");
+            Add("ocr_need_capture", "Capture an image first", "먼저 화면을 캡처해 주세요", "请先截取画面", "先に画面をキャプチャしてください");
+            Add("ocr_copied_saved", "Text copied and saved ({0})", "글자를 복사하고 저장했어요 ({0}자)", "已复制并保存文字（{0} 字）", "文字をコピーして保存しました（{0}文字）");
+            Add("ocr_copied_not_saved", "Text copied (couldn't save .txt)", "글자를 복사했어요 (.txt 저장 실패)", "已复制文字（.txt 保存失败）", "文字をコピーしました（.txt 保存失敗）");
+            Add("ocr_saved_not_copied", "Saved .txt (couldn't copy)", ".txt로 저장했어요 (복사는 실패)", "已保存 .txt（复制失败）", ".txt を保存しました（コピー失敗）");
+            Add("row_ocr_txt_save", "Save extracted text as .txt", "추출한 글자 .txt 파일로 저장", "将提取的文字保存为 .txt", "抽出した文字を .txt で保存");
+            Add("row_ocr_txt_loc", ".txt save location", ".txt 저장 위치", ".txt 保存位置", ".txt の保存先");
+            Add("ocr_txt_loc_same", "Same", "캡처 폴더", "同截图", "同じ場所");
+            Add("ocr_txt_loc_sub", "Text folder", "텍스트 폴더", "文字目录", "文字フォルダ");
+            Add("ocr_txt_loc_custom", "Custom", "직접 지정", "自定义", "指定");
+            Add("row_ocr_txt_dir", "Custom .txt folder", "지정 .txt 폴더", "自定义 .txt 文件夹", "指定 .txt フォルダー");
+            Add("row_ocr_txt_mode", ".txt save mode", ".txt 저장 방식", ".txt 保存方式", ".txt の保存方法");
+            Add("ocr_txt_mode_per", "New file", "건당 1파일", "每次新建", "毎回新規");
+            Add("ocr_txt_mode_daily", "Daily log", "날짜 이어쓰기", "按日追加", "日別追記");
+            Add("ocr_txt_subfolder", "Text", "텍스트", "文字", "テキスト");
+            Add("pick_txt_folder", "Choose a folder to save OCR text files in.", "추출한 글자(.txt)를 저장할 폴더를 고르세요.", "请选择保存提取文字（.txt）的文件夹。", "抽出した文字（.txt）の保存先フォルダーを選んでください。");
+            Add("tip_ocr_button", "Extract text from last capture", "방금 찍은 그림에서 글자 추출", "从最新截图提取文字", "直前の画像から文字を抽出");
+            Add("row_hk_ocr_last", "Extract text shortcut", "글자 추출 단축키", "提取文字快捷键", "文字抽出のキー");
         }
     }
 }

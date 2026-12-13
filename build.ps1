@@ -68,7 +68,7 @@ if (-not (Test-Path $ico)) {
             $bmp.Dispose()
         }
     }
-    $icoTmp = "$ico.tmp"
+    $icoTmp = "$ico." + [Guid]::NewGuid().ToString('N') + ".tmp"
     $fs = $null; $w = $null
     try {
         $fs = [System.IO.File]::Create($icoTmp)
@@ -84,7 +84,11 @@ if (-not (Test-Path $ico)) {
         }
         foreach ($img in $images) { $w.Write([byte[]]$img) }
         $w.Close(); $w = $null; $fs = $null
-        Move-Item -Force $icoTmp $ico
+        try { [IO.File]::Move($icoTmp, $ico) }
+        catch [IO.IOException] {
+            if (-not [IO.File]::Exists($ico)) { throw }
+            [IO.File]::Delete($icoTmp)
+        }
     } catch {
         if ($w)  { $w.Dispose() }
         if ($fs) { $fs.Dispose() }
@@ -122,7 +126,7 @@ $oldSetup = Join-Path $stage 'previous-setup.bak'
 try {
     & $csc /nologo /warn:4 /target:winexe /optimize+ /codepage:65001 "/win32icon:$ico" "/out:$appImage" `
         /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
-        $extra (Join-Path $root 'src\Chalkak.cs') (Join-Path $root 'src\Lang.cs')
+        $extra (Join-Path $root 'src\Chalkak.cs') (Join-Path $root 'src\Lang.cs') (Join-Path $root 'src\Ocr.cs')
     if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
     & $csc /nologo /warn:4 /target:winexe /optimize+ /codepage:65001 "/win32icon:$ico" "/out:$setupImage" `
