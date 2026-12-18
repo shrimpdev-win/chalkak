@@ -1,12 +1,12 @@
 <p align="center"><img src="docs/icon.png" width="88" alt="Chalkak"></p>
 <h1 align="center">Chalkak (찰칵)</h1>
-<p align="center">A tiny, zero-setup screenshot tool for Windows. Capture an area, a window or a whole monitor, then extract text from your latest screenshot.</p>
+<p align="center">A tiny, zero-setup screenshot tool for Windows. Capture an area, a window or a whole monitor, or copy text directly from your screen.</p>
 
 <p align="center">
   <a href="https://shrimpdev.win/en/programs/chalkak/"><img alt="Download on shrimpdev.win" src="https://img.shields.io/badge/Download-shrimpdev.win-0f6cbd"></a>
   <a href="https://github.com/shrimpdev-win/chalkak/actions/workflows/check.yml"><img alt="Checks" src="https://github.com/shrimpdev-win/chalkak/actions/workflows/check.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0-blue"></a>
-  <a href="https://shrimpdev.win/en/programs/chalkak/"><img alt="Version v1.2.0" src="https://img.shields.io/badge/Version-v1.2.0-326d54"></a>
+  <a href="https://shrimpdev.win/en/programs/chalkak/"><img alt="Version v1.3.0" src="https://img.shields.io/badge/Version-v1.3.0-326d54"></a>
   <img alt="C# · WinForms · .NET Framework 4" src="https://img.shields.io/badge/Stack-C%23%20%C2%B7%20WinForms%20%C2%B7%20.NET%20Framework%204-43556c">
   <img alt="Windows 10 · 11" src="https://img.shields.io/badge/Platform-Windows%2010%20%C2%B7%2011-0078d4">
   <img alt="EN · KO · ZH · JA" src="https://img.shields.io/badge/Languages-EN%20%C2%B7%20KO%20%C2%B7%20ZH%20%C2%B7%20JA-654e88">
@@ -44,7 +44,8 @@ Download the installer from the official website: **[shrimpdev.win/en/programs/c
 - Open Start, type **Chalkak**, and select **Chalkak (찰칵)**.
 - To update, run the new installer. It asks the running app to quit, waits for any capture being saved, then replaces the files.
 - To uninstall, choose **Chalkak (찰칵)** in **Settings → Apps → Installed apps**. Your screenshots and settings are kept.
-- Silent install: `"찰칵 설치.exe" /silent` (add `/desktop /autostart` for a desktop shortcut and start-with-Windows). Silent uninstall: `uninstall.exe /uninstall /silent`.
+- Run `Chalkak_1.3.0_x64-setup.exe /silent` to install silently. `/S` and `--silent` are aliases. Add `/desktop /autostart` to enable both options, or `/desktop=0 /autostart=0` to turn them off. Omitted options keep their current values. Use `uninstall.exe /uninstall /silent` to remove the program.
+- Setup uses an offline WebView2 interface with a built-in native fallback. If the last step fails, you can retry the shortcuts and startup settings. Setup rejects unknown switches (exit 87) and downgrades (exit 1638).
 
 ## How to use
 
@@ -52,14 +53,15 @@ Download the installer from the official website: **[shrimpdev.win/en/programs/c
 | --- | --- |
 | An area or a single window | Click **Capture** or press `Ctrl+Shift+A`, then drag an area or click a window |
 | One whole monitor | Click the monitor button or press `Ctrl+Shift+D` — the monitor under the mouse is captured at once |
-| Extract text from the latest capture | Click the `[T]` button in the main window or mini bar, use your **Extract text shortcut**, or right-click the preview and choose **Copy text from this image** |
-| Copy the original image again | Right-click the preview and choose **Copy image again** |
+| Read text without saving an image | Press `T` while selecting, or choose **Copy text from screen**, then drag or click |
+| Extract text from the latest capture | Click the `[T]` button in the main window or mini bar, use your **Text from last capture** shortcut, or right-click the preview and choose **Copy text from this image** |
+| Copy the original image again | Press `Ctrl+C` in Chalkak or right-click the preview and choose **Copy image again** |
 
-If you try to extract text before your first capture, Chalkak shows “Capture an image first” and leaves the clipboard untouched.
+Direct screen OCR works even before your first capture. The main window’s `[T]` button reads the last saved screenshot.
 
-For precise framing, press `Space` over a window or during a drag to hold the selection. Arrow keys move it one pixel, `Shift`+arrows resize it, and `Enter` confirms. Cancel with `Esc` or a right-click.
+For precise framing, press `Space` over a window or during a drag to hold the selection. Press `Space` again to release it. Arrow keys move it one pixel and `Shift`+arrows resize it. Add `Ctrl` for ten-pixel steps. Press `Enter` to confirm. Cancel with `Esc` or a right-click.
 
-Image captures are saved to `Pictures\Chalkak` by default (`Pictures\찰칵` in Korean). Click the preview to open the file, or drag it straight into a chat or email. **Recent captures** lets you open the last five files saved during this session.
+Image captures are saved to `Pictures\Chalkak` by default (`Pictures\찰칵` in Korean). Click the preview to open the file, or drag it straight into a chat or email. **Recent captures** lets you open any of the last five files from this session, copy its image or extract its text.
 
 | Pick an area | Resizes to fit your workflow |
 | :--- | :--- |
@@ -82,19 +84,34 @@ Open settings from the top-right button, or right-click the tray icon or the win
 
 1. **Capture · Window** opens first. Set the area and full-monitor shortcuts, image folder, PNG or JPG format, and clipboard copying. You can record a single key such as `PrtSc`. This tab also controls the mini bar shape, drawer or tray auto-hide, always on top, startup and display language.
 2. **Buttons** lets you configure the main window and mini mode separately. The live preview shows your button bar as you change it. Area capture is always visible. The main window starts with OCR, full monitor and save folder enabled. You can also enable **Copy image again**. Mini mode starts with OCR and full monitor enabled and the folder button hidden.
-3. **Text (OCR)** lets you assign the **Extract text shortcut** (initially unassigned) and choose a recognition language. Press `Backspace` while recording to clear the shortcut. If no OCR languages are installed, the language selector opens Windows language settings. Otherwise, choose **Add in Windows Settings…** at the bottom of the menu to install another.
+3. **Text (OCR)** offers separate shortcuts for the last capture and direct screen OCR. Both start unassigned. Press `Delete` or `Backspace` while recording to clear any of the four shortcuts. You can also choose a recognition language. If no OCR languages are installed, the language selector opens Windows language settings. Otherwise, choose **Add in Windows Settings…** at the bottom of the menu to install another.
 
 By default, extracted text goes to the clipboard. To keep a file too, enable **Save extracted text as .txt** in **Text (OCR)**. Choose the capture folder (default), its **Text** subfolder, or a custom folder. **New file** saves one file per text extraction (`yyyy-MM-dd HH.mm.ss.txt`). **Daily log** appends each result with its time to `yyyy-MM-dd.txt`.
 
+Use **Pause shortcuts** in the context menu to temporarily release all hotkeys. The drawer can move to the opposite edge from that menu. Click its handle to open it over a full-screen app.
+
+Three optional settings under **Capture · Window** start off.
+
+- **Yield shortcuts to remote viewers** releases hotkeys while a TailnetDesk live viewer, Remote Desktop, Parsec or RustDesk has focus.
+- **Resize remote clipboard images** limits clipboard copies to 8,192 pixels per side, 16,777,216 pixels total and 7.8 MiB of PNG data. Saved files retain the selected format and full resolution.
+- **Open drawer only on click** disables hover opening.
+
 The mini bar starts vertical and can switch to a horizontal pill. Auto-hide starts off. Choose **Drawer** to reveal the window by hovering over its screen edge, or **Tray** to open it from the tray icon and hide it when you click elsewhere. Chalkak warns you at startup if a capture shortcut is already in use. Image capture also works when Windows OCR is unavailable.
+
+### Command line
+
+Commands go to the running instance. Use `--capture` to choose an area or window, `--capture-monitor` for the current monitor, `--ocr-screen` to read text and `--toggle-hotkeys` to pause or resume shortcuts.
+
+Run `찰칵.exe --ocr-file "C:\Pictures\sample.png"` to read text from an image. Supply an absolute local path to a regular PNG, JPG, JPEG or BMP file of up to 32 MiB and 36 million pixels. Network paths and reparse points are rejected.
 
 ## Build from source
 
-Requirements: Windows 10 or 11. Chalkak is compiled with the C# compiler that ships with the .NET Framework 4.x in Windows (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`), so there is nothing to install.
+The app and native setup engine use the .NET Framework 4.x compiler included in Windows 10 and 11. The complete Modern Custom installer also requires x64 Rust with the MSVC toolchain and Windows SDK.
 
 ```powershell
-.\build.ps1                    # dist\찰칵.exe and dist\찰칵 설치.exe (installer)
+.\build.ps1                    # dist\찰칵.exe and dist\찰칵 설치.exe (native engine)
 .\tests\Verify-Release.ps1     # release checks
+.\scripts\build-modern-installer.ps1  # dist\Chalkak_1.3.0_x64-setup.exe
 ```
 
 | File | Purpose |
@@ -102,6 +119,7 @@ Requirements: Windows 10 or 11. Chalkak is compiled with the C# compiler that sh
 | `src/Chalkak.cs` | The app: capture, windows, tray, settings |
 | `src/Ocr.cs` | Offline text recognition using Windows OCR |
 | `src/Setup.cs` | Per-user installer and uninstaller (embeds the built app) |
+| `installer/` | Modern Custom installer, embedded UI and visual tests |
 | `src/Lang.cs` | UI strings. Add a line `Add("key", "English", "한국어", "简体中文", "日本語");` in `Fill()` |
 | `tests/Verify-Release.ps1` | Checks versions, embedded app, folder rules, translations, dependencies and the OCR self-test |
 

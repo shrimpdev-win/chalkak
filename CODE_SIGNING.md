@@ -4,9 +4,10 @@ Free code signing is provided by [SignPath.io](https://signpath.io/), with certi
 
 ## Scope of Signed Binaries
 
-- Only official Windows release binaries of **Chalkak** (`찰칵.exe` and `찰칵 설치.exe`) built directly from this public repository (`shrimpdev-win/chalkak`) on GitHub-hosted Windows runners via GitHub Actions are submitted for signing.
+- Only official Windows release binaries of **Chalkak** built directly from this public repository (`shrimpdev-win/chalkak`) on GitHub-hosted Windows runners via GitHub Actions are submitted for signing. The public installer is `Chalkak_<version>_x64-setup.exe`, for example `Chalkak_1.3.0_x64-setup.exe`.
+- The nested `찰칵.exe` and `찰칵 설치.exe` are the app and its per-user setup engine. If either is signed, sign from the inside out and embed each final image with its SHA-256 digest before signing the outer wrapper. Verify the complete package with `.\tests\Verify-Release.ps1 -RequireModern`.
 - Locally built binaries, third-party executables not built from this repository, and unverified builds are never submitted for signing.
-- Signed official installers are distributed exclusively via the official download page at https://shrimpdev.win/en/programs/chalkak/ (and localized pages on `shrimpdev.win`).
+- Signed official installers are distributed exclusively through the [official download page](https://shrimpdev.win/en/programs/chalkak/) and [Korean download page](https://shrimpdev.win/ko/programs/chalkak/). GitHub Releases contain no installer, archive or checksum attachments.
 
 ## Key Management
 

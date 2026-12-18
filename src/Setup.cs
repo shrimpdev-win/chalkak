@@ -26,8 +26,8 @@ using Chalkak;
 [assembly: AssemblyDescription("Chalkak Setup - installs Chalkak for the current user")]
 [assembly: AssemblyCompany("shrimpdev")]
 [assembly: AssemblyCopyright("Copyright © 2026 shrimpdev. GPL-3.0-only.")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace ChalkakSetup
 {
@@ -58,14 +58,27 @@ namespace ChalkakSetup
         void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
     }
 
+    sealed class SetupFault : IOException
+    {
+        public readonly int Code;
+        public SetupFault(int code, string message) : base(message) { Code = code; }
+    }
+
     static class Installer
     {
         const string ExeName = "찰칵";
         const string Id = "Chalkak";
         public const string DisplayName = "Chalkak (찰칵)";
         static readonly string[] AllLinkNames = { DisplayName, ExeName, Id };
+#if SETUP_VERIFY
+        static readonly string UninstallKey = SetupTest.Keys + @"\Uninstall\Chalkak";
+        static readonly string RunKey = SetupTest.Keys + @"\Run";
+        static readonly string PendingCleanupKey = SetupTest.Keys + @"\PendingCleanup";
+#else
+        const string PendingCleanupKey = @"Software\Chalkak\PendingCleanup";
         const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Id;
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+#endif
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int RegisterWindowMessage(string name);
         [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
@@ -73,7 +86,7 @@ namespace ChalkakSetup
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowProc callback, IntPtr param);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
 
-        static string Version
+        public static string Version
         {
             get
             {
@@ -102,7 +115,11 @@ namespace ChalkakSetup
         static string SettingsPath { get { return Path.Combine(SettingsDir, "settings.txt"); } }
         static string Folder(Environment.SpecialFolder folder)
         {
+#if SETUP_VERIFY
+            string path = Path.Combine(SetupTest.Root, folder.ToString());
+#else
             string path = Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
+#endif
             if (!Path.IsPathRooted(path)) throw new DirectoryNotFoundException(folder.ToString());
             return path;
         }
@@ -135,6 +152,7 @@ namespace ChalkakSetup
 
         public static bool HasDesktopShortcut()
         {
+            if (!SafeShortcutFolder(DesktopDir)) return false;
             foreach (string name in AllLinkNames)
                 if (IsAppLink(LinkPath(DesktopDir, name))) return true;
             return false;
@@ -224,7 +242,7 @@ namespace ChalkakSetup
             {
                 FileAttributes attributes = File.GetAttributes(path);
                 if ((attributes & (FileAttributes.ReadOnly | FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                    throw new IOException(L.F("setup_occupied", path));
+                    throw new SetupFault(183, L.F("setup_occupied", path));
                 string identity = deleteAtCommit ? ReadTempIdentity(path) : null;
                 File.Move(path, backup);
                 undo.Push(delegate { File.Move(backup, path); });
@@ -244,7 +262,7 @@ namespace ChalkakSetup
             {
                 object value = existing == null ? null : existing.GetValue(Id);
                 if (value != null && !IsAppCommand(value) && enable)
-                    throw new IOException(L.F("setup_occupied", RunKey + "\\" + Id));
+                    throw new SetupFault(183, L.F("setup_occupied", RunKey + "\\" + Id));
                 if (!enable && !IsAppCommand(value)) return;
             }
             changes.Write(changes.WritableKey(RunKey), Id, enable ? "\"" + ExePath + "\"" : null,
@@ -256,8 +274,44 @@ namespace ChalkakSetup
             return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         }
 
+        public static string InstalledVersion()
+        {
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(UninstallKey))
+            {
+                string raw = k == null ? null : k.GetValue("DisplayVersion") as string;
+                System.Version value;
+                if (!System.Version.TryParse(raw, out value)) return "";
+                return new System.Version(value.Major, value.Minor, Math.Max(0, value.Build),
+                    Math.Max(0, value.Revision)).ToString(value.Revision > 0 ? 4 : 3);
+            }
+        }
+
+        public static void BlockDowngrade()
+        {
+            System.Version installed;
+            if (System.Version.TryParse(InstalledVersion(), out installed) &&
+                installed > Assembly.GetExecutingAssembly().GetName().Version)
+                throw new SetupFault(1638, L.T("setup_newer"));
+        }
+
+        static void RejectReparse(string path)
+        {
+            for (; !string.IsNullOrEmpty(path); path = Path.GetDirectoryName(path))
+            {
+                try
+                {
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                        throw new SetupFault(183, L.F("setup_occupied", path));
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
+        }
+
         static bool HasOwnedRegistration()
         {
+            RejectReparse(ExePath);
+            RejectReparse(UninstallerPath);
             using (RegistryKey k = Registry.CurrentUser.OpenSubKey(UninstallKey))
             {
                 if (k != null && (k.ValueCount != 0 || k.SubKeyCount != 0))
@@ -266,7 +320,7 @@ namespace ChalkakSetup
                     if (SamePath(location, Dir)) return true;
                     if (location == null && SamePath(k.GetValue("UninstallString") as string,
                         "\"" + UninstallerPath + "\" /uninstall")) return true;
-                    throw new IOException(L.F("setup_occupied", UninstallKey));
+                    throw new SetupFault(183, L.F("setup_occupied", UninstallKey));
                 }
             }
             foreach (string path in new string[] { ExePath, UninstallerPath })
@@ -274,7 +328,7 @@ namespace ChalkakSetup
                 try { File.GetAttributes(path); }
                 catch (FileNotFoundException) { continue; }
                 catch (DirectoryNotFoundException) { continue; }
-                throw new IOException(L.F("setup_occupied", path));
+                throw new SetupFault(183, L.F("setup_occupied", path));
             }
             return false;
         }
@@ -302,7 +356,7 @@ namespace ChalkakSetup
                         if (pid == p.Id) PostMessage(hwnd, msg, IntPtr.Zero, IntPtr.Zero);
                         return true;
                     }, IntPtr.Zero);
-                    if (!p.WaitForExit(5000)) throw new IOException(L.T("setup_close_app"));
+                    if (!p.WaitForExit(5000)) throw new SetupFault(1460, L.T("setup_close_app"));
                 }
             }
             finally { foreach (Process p in matches) p.Dispose(); }
@@ -324,6 +378,20 @@ namespace ChalkakSetup
             }
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, int capacity);
+
+        static string ExpandLocalName(string path)
+        {
+            // Never resolve an untrusted UNC, device or relative shell target.
+            if (path.Length < 3 || path[1] != ':' || path[2] != '\\' ||
+                !string.Equals(Path.GetPathRoot(ExePath), path.Substring(0, 3), StringComparison.OrdinalIgnoreCase))
+                return path;
+            StringBuilder value = new StringBuilder(32768);
+            uint size = GetLongPathNameW(path, value, value.Capacity);
+            return size > 0 && size < value.Capacity ? value.ToString() : path;
+        }
+
         static bool IsAppLink(string path)
         {
             if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
@@ -333,7 +401,8 @@ namespace ChalkakSetup
                 ((IPersistFile)link).Load(path, 0);
                 StringBuilder value = new StringBuilder(32768);
                 link.GetPath(value, value.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH, no target resolution.
-                if (!SamePath(value.ToString(), ExePath)) return false;
+                if (!SamePath(value.ToString(), ExePath) &&
+                    !SamePath(ExpandLocalName(value.ToString()), ExpandLocalName(ExePath))) return false;
                 value.Length = 0;
                 link.GetArguments(value, value.Capacity);
                 return value.Length == 0;
@@ -350,6 +419,7 @@ namespace ChalkakSetup
 
         static void DeleteAppLinks(Changes changes, string dir, bool keepDisplayName)
         {
+            if (!SafeShortcutFolder(dir)) return;
             foreach (string name in AllLinkNames)
             {
                 if (keepDisplayName && name == DisplayName) continue;
@@ -359,11 +429,19 @@ namespace ChalkakSetup
             }
         }
 
+        // A redirected folder is not ours to clean up. Only a requested write must fail.
+        static bool SafeShortcutFolder(string dir)
+        {
+            try { RejectReparse(dir); return true; }
+            catch (SetupFault) { return false; }
+        }
+
         static bool NeedsShortcut(string dir)
         {
+            RejectReparse(dir);
             string path = LinkPath(dir, DisplayName);
             if (IsAppLink(path)) return false;
-            if (File.Exists(path) || Directory.Exists(path)) throw new IOException(L.F("setup_occupied", path));
+            if (File.Exists(path) || Directory.Exists(path)) throw new SetupFault(183, L.F("setup_occupied", path));
             return true;
         }
 
@@ -468,7 +546,6 @@ namespace ChalkakSetup
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetFileInformationByHandle(SafeFileHandle file, int infoClass, ref byte disposition, uint size);
 
-        const string PendingCleanupKey = @"Software\Chalkak\PendingCleanup";
         const uint OpenReparsePoint = 0x00200000;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -539,6 +616,7 @@ namespace ChalkakSetup
         // Return true when this receipt can be removed (deleted, already gone, or replaced).
         static bool TryDiscardRecordedTemp(string path, string expected)
         {
+            RejectReparse(Path.GetDirectoryName(path));
             using (SafeFileHandle file = CreateFile(path, 0x80010000, FileShare.Read, IntPtr.Zero,
                 FileMode.Open, OpenReparsePoint, IntPtr.Zero))
             {
@@ -633,17 +711,66 @@ namespace ChalkakSetup
             catch (UnauthorizedAccessException) { }
         }
 
-        public static void Install(bool desktop, bool autostart)
+        static void VerifyApp(Stream image)
         {
+            using (Stream expected = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.sha256"))
+            using (SHA256 sha = SHA256.Create())
+            {
+                if (image == null || image.Length == 0 || expected == null ||
+                    BitConverter.ToString(sha.ComputeHash(image)).Replace("-", "") !=
+                        new StreamReader(expected, Encoding.ASCII).ReadToEnd())
+                    throw new SetupFault(13, L.T("setup_missing"));
+                image.Position = 0;
+            }
+        }
+
+        static void SetOptions(Changes changes, bool desktop, bool autostart)
+        {
+            SetAutostart(changes, autostart);
+            EnsureShortcut(changes, StartMenuDir);
+            if (desktop) EnsureShortcut(changes, DesktopDir);
+            DeleteAppLinks(changes, StartMenuDir, true);
+            DeleteAppLinks(changes, DesktopDir, desktop);
+        }
+
+        static FileStream OpenInstalledApp()
+        {
+            if (!HasOwnedRegistration() || InstalledVersion() != Version)
+                throw new SetupFault(183, L.F("setup_occupied", Dir));
+            FileStream app = File.Open(ExePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try { VerifyApp(app); return app; }
+            catch { app.Dispose(); throw; }
+        }
+
+        public static void Launch()
+        {
+            using (OpenInstalledApp())
+            using (Process child = Process.Start(new ProcessStartInfo(ExePath) {
+                WorkingDirectory = Dir, UseShellExecute = false
+            }))
+                if (child == null) throw new IOException(L.T("setup_launch_error"));
+        }
+
+        public static void ApplyOptions(bool desktop, bool autostart)
+        {
+            BlockDowngrade();
+            using (OpenInstalledApp())
+            {
+                try { Changes.Apply(delegate(Changes changes) { SetOptions(changes, desktop, autostart); }); }
+                catch (Exception ex) { throw new SetupFault(1601, ex.Message); }
+            }
+        }
+
+        public static void Install(bool desktop, bool autostart, Action optionsStage = null)
+        {
+            BlockDowngrade();
             using (Stream src = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.exe"))
             {
-                if (src == null || src.Length == 0) throw new InvalidOperationException(L.T("setup_missing"));
+                VerifyApp(src);
                 HasOwnedRegistration();
-                NeedsShortcut(StartMenuDir);
-                if (desktop) NeedsShortcut(DesktopDir);
-
+                // Silent and fallback installs keep a single transaction. The wizard can separately
+                // retry the last stage, under the same SID mutex, after committing both images.
                 Changes.Apply(delegate(Changes changes) {
-                    SetAutostart(changes, autostart);
                     RegistryKey k = changes.WritableKey(UninstallKey);
                     changes.Write(k, "InstallLocation", Dir, RegistryValueKind.String);
                     changes.Write(k, "DisplayName", DisplayName, RegistryValueKind.String);
@@ -659,14 +786,16 @@ namespace ChalkakSetup
                     changes.Write(k, "EstimatedSize", (int)kb, RegistryValueKind.DWord);
 
                     changes.EnsureDirectory(Dir);
-                    EnsureShortcut(changes, StartMenuDir);
-                    if (desktop) EnsureShortcut(changes, DesktopDir);
-                    DeleteAppLinks(changes, StartMenuDir, true);
-                    DeleteAppLinks(changes, DesktopDir, desktop);
+                    if (optionsStage == null) SetOptions(changes, desktop, autostart);
                     CleanRetiredCopies();
                     StopApp();
                     InstallImages(src);
                 });
+                if (optionsStage != null)
+                {
+                    optionsStage();
+                    ApplyOptions(desktop, autostart);
+                }
             }
         }
 
@@ -757,9 +886,12 @@ namespace ChalkakSetup
             string name;
             using (WindowsIdentity user = WindowsIdentity.GetCurrent())
                 name = @"Global\Chalkak.Setup." + user.User.Value;
+#if SETUP_VERIFY
+            name += "." + Path.GetFileName(SetupTest.Root);
+#endif
             using (Mutex mutex = new Mutex(false, name))
             {
-                try { if (!mutex.WaitOne(0)) throw new IOException(L.T("setup_busy")); }
+                try { if (!mutex.WaitOne(0)) throw new SetupFault(1618, L.T("setup_busy")); }
                 catch (AbandonedMutexException) { } // We now own it and can retry the interrupted operation.
                 try { RetryDiscardedTemps(); operation(); }
                 finally { mutex.ReleaseMutex(); }
@@ -771,7 +903,7 @@ namespace ChalkakSetup
     {
         static readonly Color Paper = Color.FromArgb(0xF7, 0xF6, 0xF3);
         static readonly Color Ink = Color.FromArgb(0x1F, 0x1E, 0x1C);
-        static readonly Color Muted = Color.FromArgb(0x85, 0x82, 0x7A);
+        static readonly Color Muted = Color.FromArgb(0x66, 0x63, 0x5C);
 
         readonly Font fBase, fTitle, fBtn;
         readonly Label title = new Label();
@@ -783,8 +915,9 @@ namespace ChalkakSetup
         bool done;
         public int ExitCode { get; private set; }
 
-        public SetupForm()
+        public SetupForm(bool? optDesktop = null, bool? optAutostart = null)
         {
+            ExitCode = 1;
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96f, 96f);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -815,13 +948,15 @@ namespace ChalkakSetup
             where.SetBounds(24, 106, 332, 20);
 
             desktop.Text = L.T("setup_desktop");
-            desktop.Checked = Installer.HasDesktopShortcut();
+            desktop.Checked = optDesktop ?? Installer.HasDesktopShortcut();
             desktop.SetBounds(24, 140, 332, 24);
             autostart.Text = L.T("setup_autostart");
-            autostart.Checked = Installer.HasAutostart();
+            autostart.Checked = optAutostart ?? Installer.HasAutostart();
             autostart.SetBounds(24, 166, 332, 24);
 
-            go.Text = L.T("setup_install");
+            string installed = Installer.InstalledVersion();
+            go.Text = L.T(installed == "" ? "setup_install" : installed == Installer.Version ?
+                "setup_reinstall" : "setup_update");
             go.FlatStyle = FlatStyle.Flat;
             go.FlatAppearance.BorderSize = 0;
             go.BackColor = Ink;
@@ -920,7 +1055,7 @@ namespace ChalkakSetup
             {
                 try
                 {
-                    using (Process app = Process.Start(Installer.ExePath)) { }
+                    Installer.WithSetupLock(Installer.Launch);
                     Close();
                 }
                 catch (Exception ex)
@@ -939,7 +1074,8 @@ namespace ChalkakSetup
             }
             catch (Exception ex)
             {
-                ExitCode = 2;
+                SetupFault failure = ex as SetupFault;
+                ExitCode = failure == null ? 2 : failure.Code;
                 MessageBox.Show(this, L.T("setup_failed") + "\n\n" + ex.Message, L.T("setup_title"),
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
@@ -950,13 +1086,29 @@ namespace ChalkakSetup
 
     static class Program
     {
-        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("kernel32.dll")] static extern bool SetDefaultDllDirectories(uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern bool SetDllDirectoryW(string path);
+
+        // Only the verified wrapper consumes this fixed ASCII protocol. No paths or arbitrary
+        // strings are accepted. Closing its progress pipe must not interrupt a transaction.
+        static void Signal(string value)
+        {
+            try
+            {
+                byte[] bytes = Encoding.ASCII.GetBytes(value + "\n");
+                Stream output = Console.OpenStandardOutput();
+                output.Write(bytes, 0, bytes.Length);
+                output.Flush();
+            }
+            catch (IOException) { }
+        }
 
         [STAThread]
         static int Main(string[] args)
         {
+            if (!SetDefaultDllDirectories(0x1000) || !SetDllDirectoryW("")) return 1603;
             L.Use(Installer.ReadSetting("lang"));
-            try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -980,17 +1132,35 @@ namespace ChalkakSetup
                 return 0;
             }
 #endif
-            bool silent = false;
+            bool silent = false, modern = false;
             bool uninstall = string.Equals(Path.GetFileName(Application.ExecutablePath),
                 "uninstall.exe", StringComparison.OrdinalIgnoreCase);
-            bool optDesktop = false, optAutostart = false;
-            foreach (string a in args)
+            bool? optDesktop = null, optAutostart = null;
+            string action = null;
+            foreach (string argument in args)
             {
-                if (string.Equals(a, "/silent", StringComparison.OrdinalIgnoreCase)) silent = true;
-                if (string.Equals(a, "/uninstall", StringComparison.OrdinalIgnoreCase)) uninstall = true;
-                if (string.Equals(a, "/desktop", StringComparison.OrdinalIgnoreCase)) optDesktop = true;
-                if (string.Equals(a, "/autostart", StringComparison.OrdinalIgnoreCase)) optAutostart = true;
+                string a = argument.ToLowerInvariant();
+                switch (a)
+                {
+                    case "/s": case "/silent": case "--silent": silent = true; break;
+                    case "/uninstall": uninstall = true; break;
+                    case "/desktop": case "/desktop=1": case "/desktop=0":
+                        if (optDesktop.HasValue) return 87;
+                        optDesktop = a != "/desktop=0"; break;
+                    case "/autostart": case "/autostart=1": case "/autostart=0":
+                        if (optAutostart.HasValue) return 87;
+                        optAutostart = a != "/autostart=0"; break;
+                    case "/modern": modern = true; break;
+                    case "/inspect": case "/retryoptions": case "/launch":
+                        if (action != null) return 87;
+                        action = a; break;
+                    default: return 87;
+                }
             }
+            bool hasOptions = optDesktop.HasValue || optAutostart.HasValue;
+            if ((uninstall && hasOptions) || (action != null && !modern) ||
+                (modern && (!silent || uninstall || ((action == "/inspect" || action == "/launch")
+                    ? hasOptions : !(optDesktop.HasValue && optAutostart.HasValue))))) return 87;
 
             try
             {
@@ -1003,16 +1173,30 @@ namespace ChalkakSetup
                         MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return 0;
                 }
+                if (action == "/inspect")
+                {
+                    Signal(string.Join("|", new string[] { L.Codes[L.Index], Installer.InstalledVersion(),
+                        Installer.HasDesktopShortcut() ? "1" : "0", Installer.HasAutostart() ? "1" : "0" }));
+                    return 0;
+                }
                 if (silent)
                 {
                     Installer.WithSetupLock(delegate {
-                        Installer.Install(optDesktop || Installer.HasDesktopShortcut(),
-                            optAutostart || Installer.HasAutostart());
+                        if (action == "/launch") { Installer.Launch(); return; }
+                        bool desktop = optDesktop ?? Installer.HasDesktopShortcut();
+                        bool autostart = optAutostart ?? Installer.HasAutostart();
+                        if (action == "/retryoptions") Installer.ApplyOptions(desktop, autostart);
+                        else Installer.Install(desktop, autostart,
+                            modern ? new Action(delegate { Signal("options"); }) : null);
                     });
                     return 0;
                 }
-                using (SetupForm form = new SetupForm())
+                Installer.BlockDowngrade();
+                using (SetupForm form = new SetupForm(optDesktop, optAutostart))
                 {
+#if SETUP_VERIFY
+                    SetupTest.CloseOnShow(form);
+#endif
                     Application.Run(form);
                     return form.ExitCode;
                 }
@@ -1020,7 +1204,8 @@ namespace ChalkakSetup
             catch (Exception ex)
             {
                 if (!silent) MessageBox.Show(ex.Message, L.T("app"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return 2;
+                SetupFault failure = ex as SetupFault;
+                return failure == null ? 2 : failure.Code;
             }
         }
     }

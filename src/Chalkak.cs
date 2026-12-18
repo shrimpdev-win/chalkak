@@ -12,6 +12,8 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -23,8 +25,8 @@ using Timer = System.Windows.Forms.Timer;
 [assembly: AssemblyDescription("Chalkak - a tiny screenshot tool for Windows")]
 [assembly: AssemblyCompany("shrimpdev")]
 [assembly: AssemblyCopyright("Copyright © 2026 shrimpdev. GPL-3.0-only.")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace Chalkak
 {
@@ -43,6 +45,13 @@ namespace Chalkak
         }
 
         public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+        public delegate void WinEventProc(IntPtr hook, uint eventType, IntPtr hwnd, int objectId, int childId,
+            uint eventThread, uint time);
+        [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint first, uint last,
+            IntPtr module, WinEventProc callback, uint process, uint thread, uint flags);
+        [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(
+            IntPtr hwnd, StringBuilder text, int max);
 
         [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -50,6 +59,11 @@ namespace Chalkak
         [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint vk);
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
         [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterClipboardFormatW(string name);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr CreateWindowExW(
+            uint exStyle, string className, string title, uint style, int x, int y, int w, int h,
+            IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+        [DllImport("user32.dll")] public static extern bool DestroyWindow(IntPtr window);
         [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr owner);
         [DllImport("user32.dll")] public static extern bool CloseClipboard();
         [DllImport("user32.dll")] public static extern bool EmptyClipboard();
@@ -105,7 +119,7 @@ namespace Chalkak
                 p.Surface = Color.FromArgb(0x2A, 0x2A, 0x27);
                 p.Line = Color.FromArgb(0x3B, 0x3A, 0x36);
                 p.Ink = Color.FromArgb(0xEC, 0xEA, 0xE4);
-                p.Muted = Color.FromArgb(0x93, 0x90, 0x88);
+                p.Muted = Color.FromArgb(0xA1, 0x9E, 0x96);
                 p.Hover = Color.FromArgb(0x33, 0x32, 0x2F);
             }
             else
@@ -114,7 +128,7 @@ namespace Chalkak
                 p.Surface = Color.FromArgb(0xED, 0xEB, 0xE6);
                 p.Line = Color.FromArgb(0xDB, 0xD8, 0xD1);
                 p.Ink = Color.FromArgb(0x1F, 0x1E, 0x1C);
-                p.Muted = Color.FromArgb(0x85, 0x82, 0x7A);
+                p.Muted = Color.FromArgb(0x66, 0x63, 0x5C);
                 p.Hover = Color.FromArgb(0xE8, 0xE6, 0xE0);
             }
             return p;
@@ -199,10 +213,11 @@ namespace Chalkak
 
         public static void Exclaim(Graphics g, RectangleF b, Color c)
         {
-            using (Pen pen = new Pen(c, 2f))
-                g.DrawLine(pen, b.X + b.Width / 2, b.Top, b.X + b.Width / 2, b.Top + b.Height * .65f);
+            float u = b.Width / 16f;
+            using (Pen pen = IconPen(c, u))
+                g.DrawLine(pen, P(b, u, 8, 2), P(b, u, 8, 10));
             using (Brush brush = new SolidBrush(c))
-                g.FillEllipse(brush, b.X + b.Width / 2 - 1.5f, b.Bottom - 3, 3, 3);
+                g.FillEllipse(brush, b.X + 6.8f * u, b.Y + 12.4f * u, 2.4f * u, 2.4f * u);
         }
 
         public static void Cross(Graphics g, RectangleF b, Color c)
@@ -271,7 +286,7 @@ namespace Chalkak
         public static void TextOcr(Graphics g, RectangleF b, Color c)
         {
             float u = b.Width / 16f;
-            using (Pen p = new Pen(c, 1.8f * u))
+            using (Pen p = IconPen(c, u))
             {
                 g.DrawLine(p, b.X + 2*u, b.Y + 3*u, b.X + 14*u, b.Y + 3*u);
                 g.DrawLine(p, b.X + 8*u, b.Y + 3*u, b.X + 8*u, b.Y + 14*u);
@@ -282,7 +297,7 @@ namespace Chalkak
         public static void CopyIcon(Graphics g, RectangleF b, Color c)
         {
             float u = b.Width / 16f;
-            using (Pen p = new Pen(c, 1.4f * u))
+            using (Pen p = IconPen(c, u))
             {
                 g.DrawLines(p, new PointF[] { new PointF(b.X + 4*u, b.Y + 11*u),
                     new PointF(b.X + 2*u, b.Y + 11*u), new PointF(b.X + 2*u, b.Y + 2*u),
@@ -313,9 +328,160 @@ namespace Chalkak
         }
     }
 
+    // A raw PNG and a bottom-up, DWORD-aligned 24-bit BITMAPINFOHEADER + pixel array.
+    // Both buffers are complete before we take the clipboard lock.
+    sealed class ClipboardImage
+    {
+        const int MaxSide = 8192, MaxPixels = 16777216;
+        public const int MaxPngBytes = (int)(7.8 * 1024 * 1024);
+        public readonly byte[] Png, Dib;
+        public readonly bool Fitted;
+
+        ClipboardImage(byte[] png, byte[] dib, bool fitted)
+        {
+            Png = png;
+            Dib = dib;
+            Fitted = fitted;
+        }
+
+        public static Size FitSize(Size source)
+        {
+            double scale = Math.Min(1, (double)MaxSide / Math.Max(source.Width, source.Height));
+            scale = Math.Min(scale, Math.Sqrt(MaxPixels / ((double)source.Width * source.Height)));
+            return Scale(source, scale);
+        }
+
+        static Size Scale(Size size, double scale)
+        {
+            return new Size(Math.Max(1, (int)(size.Width * scale)), Math.Max(1, (int)(size.Height * scale)));
+        }
+
+        static Bitmap Resize(Bitmap source, Size size)
+        {
+            Bitmap result = new Bitmap(size.Width, size.Height, PixelFormat.Format24bppRgb);
+            try
+            {
+                using (Graphics g = Graphics.FromImage(result))
+                using (ImageAttributes edges = new ImageAttributes())
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    edges.SetWrapMode(WrapMode.TileFlipXY);
+                    g.DrawImage(source, new Rectangle(Point.Empty, size), 0, 0, source.Width, source.Height,
+                        GraphicsUnit.Pixel, edges);
+                }
+                return result;
+            }
+            catch { result.Dispose(); throw; }
+        }
+
+        static byte[] EncodeDib(Bitmap bitmap)
+        {
+            int w = bitmap.Width, h = bitmap.Height;
+            int stride = checked((w * 3 + 3) & ~3);
+            byte[] data = new byte[checked(40 + h * stride)];
+            using (BinaryWriter header = new BinaryWriter(new MemoryStream(data)))
+            {
+                header.Write(40);
+                header.Write(w);
+                header.Write(h);
+                header.Write((short)1);
+                header.Write((short)24);
+                header.Write(0); // BI_RGB
+                header.Write(h * stride);
+            }
+            BitmapData bits = bitmap.LockBits(new Rectangle(0, 0, w, h),
+                ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            try
+            {
+                for (int y = 0; y < h; y++)
+                    Marshal.Copy(IntPtr.Add(bits.Scan0, y * bits.Stride), data, 40 + (h - 1 - y) * stride, w * 3);
+            }
+            finally { bitmap.UnlockBits(bits); }
+            return data;
+        }
+
+        public static ClipboardImage Encode(Bitmap source, bool fit, out byte[] originalPng)
+        {
+            originalPng = null;
+            Size size = fit ? FitSize(source.Size) : source.Size;
+            for (;;)
+            {
+                using (Bitmap scaled = size == source.Size ? null : Resize(source, size))
+                {
+                    Bitmap image = scaled ?? source;
+                    byte[] png;
+                    using (MemoryStream stream = new MemoryStream())
+                    {
+                        image.Save(stream, ImageFormat.Png);
+                        png = stream.ToArray();
+                    }
+                    if (scaled == null) originalPng = png;
+                    if (!fit || png.Length <= MaxPngBytes)
+                        return new ClipboardImage(png, EncodeDib(image), scaled != null);
+                    size = Scale(size, 0.75);
+                }
+            }
+        }
+    }
+
     enum StatusKind { None, Ok, Partial, Error, Busy }
 
-    enum Hit { None, Capture, Ocr, Recopy, Screen, Toggle, Close, Folder, Preview, Settings }
+    enum Hit { None, Capture, Ocr, Recopy, Screen, Toggle, Close, Folder, Preview, Settings, Header }
+
+    static class Foreground
+    {
+        static string ClassName(IntPtr hwnd)
+        {
+            StringBuilder name = new StringBuilder(256);
+            Native.GetClassName(hwnd, name, name.Capacity);
+            return name.ToString();
+        }
+
+        internal static bool MatchesRemote(string windowClass, string process, string title)
+        {
+            return windowClass == "TscShellContainerClass" ||
+                String.Equals(process, "parsecd", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(process, "rustdesk", StringComparison.OrdinalIgnoreCase) ||
+                (String.Equals(process, "tailnet-desk", StringComparison.OrdinalIgnoreCase) &&
+                 title != null && title.IndexOf(" — TailnetDesk", StringComparison.Ordinal) >= 0);
+        }
+
+        public static bool IsRemote()
+        {
+            IntPtr window = Native.GetForegroundWindow();
+            if (window == IntPtr.Zero) return false;
+            string name = ClassName(window);
+            if (MatchesRemote(name, null, null)) return true;
+            uint pid;
+            Native.GetWindowThreadProcessId(window, out pid);
+            if (pid == 0) return false;
+            try
+            {
+                string process;
+                using (Process p = Process.GetProcessById((int)pid)) process = p.ProcessName;
+                if (!String.Equals(process, "tailnet-desk", StringComparison.OrdinalIgnoreCase))
+                    return MatchesRemote(name, process, null);
+                StringBuilder title = new StringBuilder(1024);
+                Native.GetWindowText(window, title, title.Capacity);
+                return MatchesRemote(name, process, title.ToString());
+            }
+            catch (ArgumentException) { return false; } // Window exited between callbacks.
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+        }
+
+        public static bool IsFullscreen()
+        {
+            IntPtr window = Native.GetForegroundWindow();
+            Native.RECT rc;
+            if (window == IntPtr.Zero || Native.IsIconic(window) || !Native.GetWindowRect(window, out rc)) return false;
+            string name = ClassName(window);
+            if (name == "Progman" || name == "WorkerW" || name == "Shell_TrayWnd") return false;
+            Rectangle screen = Screen.FromHandle(window).Bounds;
+            return rc.Left <= screen.Left && rc.Top <= screen.Top && rc.Right >= screen.Right && rc.Bottom >= screen.Bottom;
+        }
+    }
 
     static class Autostart
     {
@@ -369,13 +535,21 @@ namespace Chalkak
         Palette pal = Palette.Get(false);
 
         Rectangle rcCapture, rcScreen, rcToggle, rcClose, rcFolder, rcPreview, rcSettings;
-        readonly bool[] registered = new bool[3];
+        readonly bool[] registered = new bool[4];
         int suspendedSlot = -1;
+        bool hotkeysPaused, remoteForeground, eventsSubscribed;
+        internal bool YieldRemote { get; private set; }
+        internal bool DrawerClick;
+        IntPtr foregroundHook;
+        Native.WinEventProc foregroundCallback;
+        Overlay activeOverlay;
+        bool HotkeysInactive { get { return hotkeysPaused || (YieldRemote && remoteForeground); } }
         internal bool HotkeyAssigned(int i) { return hkKeys[i] != Keys.None; }
 
         // 설정 창에서 바꾸는 값들
-        readonly uint[] hkMods = { 0x0002 | 0x0004, 0x0002 | 0x0004, 0 }; // 0: 영역, 1: 모니터 전체
-        readonly Keys[] hkKeys = { Keys.A, Keys.D, Keys.None };
+        // Slots: capture, monitor, last image OCR, direct screen OCR.
+        readonly uint[] hkMods = { 0x0002 | 0x0004, 0x0002 | 0x0004, 0, 0 };
+        readonly Keys[] hkKeys = { Keys.A, Keys.D, Keys.None, Keys.None };
         string saveDir;       // null이면 사진\찰칵
         int format;           // 0 PNG, 1 JPG
         bool btnMainOcr = true, btnMainScreen = true, btnMainFolder = true, btnMainRecopy;
@@ -436,6 +610,7 @@ namespace Chalkak
             get { return copyOn; }
             set { copyOn = value; SaveSettings(); RefreshSettings(); }
         }
+        internal bool ClipRemoteFit;
         internal void SetSaveFolder(string dir)
         {
             saveDir = CaptureFolder.IsAbsolute(dir) ? dir : null;
@@ -469,8 +644,80 @@ namespace Chalkak
             if (settings != null && !settings.IsDisposed) settings.Invalidate();
         }
 
-        // 단축키가 실제로 등록되어 있는지. i: 0 영역, 1 모니터 전체
-        internal bool HotkeyOk(int i) { return registered[i]; }
+        internal bool HotkeyOk(int i) { return registered[i] || !WantsHotkey(i); }
+
+        bool WantsHotkey(int index)
+        {
+            return HotkeyAssigned(index) && !HotkeysInactive && suspendedSlot != index;
+        }
+
+        void SyncHotkeys()
+        {
+            if (!CaptureWindowAvailable) return;
+            for (int i = 0; i < hkKeys.Length; i++)
+            {
+                if (!WantsHotkey(i)) UnregisterHotkey(i);
+                else if (!registered[i])
+                    registered[i] = Native.RegisterHotKey(Handle, HotkeyId + i, hkMods[i] | 0x4000, (uint)hkKeys[i]);
+            }
+            RefreshSettings();
+            Invalidate();
+        }
+
+        internal void ToggleHotkeys()
+        {
+            hotkeysPaused = !hotkeysPaused;
+            SyncHotkeys();
+            string key = hotkeysPaused ? "hk_paused" : HotkeysInactive ? "hk_yielding" : "hk_resumed";
+            Flash(L.T(key), StatusKind.Ok, L.T(hotkeysPaused || HotkeysInactive ? "hk_paused_short" : "hk_resumed_short"), true);
+            if (!HotkeysInactive) { warnedHotkeys = false; WarnFailedHotkeys(Visible && !tucked); }
+        }
+
+        void OnForeground(IntPtr hook, uint eventType, IntPtr hwnd, int objectId, int childId, uint thread, uint time)
+        {
+            // Out-of-context events arrive on the UI thread. Recheck the actual current foreground.
+            if (hook != foregroundHook || !YieldRemote || !CaptureWindowAvailable) return;
+            bool remote = Foreground.IsRemote();
+            if (remote == remoteForeground) return;
+            remoteForeground = remote;
+            SyncHotkeys();
+            if (!HotkeysInactive && suspendedSlot < 0 && layoutReady)
+            {
+                warnedHotkeys = false;
+                WarnFailedHotkeys(Visible && !tucked);
+            }
+        }
+
+        void RemoveForegroundHook()
+        {
+            if (foregroundHook != IntPtr.Zero) Native.UnhookWinEvent(foregroundHook);
+            foregroundHook = IntPtr.Zero;
+            foregroundCallback = null;
+            remoteForeground = false;
+        }
+
+        internal bool SetYieldRemote(bool enabled)
+        {
+            if (!enabled) RemoveForegroundHook();
+            else if (foregroundHook == IntPtr.Zero && CaptureWindowAvailable)
+            {
+                const uint EVENT_SYSTEM_FOREGROUND = 3;
+                foregroundCallback = OnForeground;
+                foregroundHook = Native.SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+                    IntPtr.Zero, foregroundCallback, 0, 0, 0);
+                if (foregroundHook == IntPtr.Zero)
+                {
+                    foregroundCallback = null;
+                    YieldRemote = false;
+                    SyncHotkeys();
+                    return false;
+                }
+                remoteForeground = Foreground.IsRemote();
+            }
+            YieldRemote = enabled;
+            SyncHotkeys();
+            return true;
+        }
 
         internal string LastKnownSaveFolderShort { get; set; }
 
@@ -528,7 +775,7 @@ namespace Chalkak
         internal void SuspendHotkey(int index)
         {
             suspendedSlot = index;
-            UnregisterHotkey(index);
+            SyncHotkeys();
         }
 
         void UnregisterHotkey(int index)
@@ -541,9 +788,7 @@ namespace Chalkak
         internal void ResumeHotkey(int index)
         {
             if (index == suspendedSlot) suspendedSlot = -1;
-            if (!registered[index] && HotkeyAssigned(index) && IsHandleCreated && !Disposing && !IsDisposed)
-                registered[index] = Native.RegisterHotKey(Handle, HotkeyId + index, hkMods[index] | 0x4000, (uint)hkKeys[index]);
-            Invalidate();
+            SyncHotkeys();
         }
 
         internal bool SetHotkey(int index, uint mods, Keys key)
@@ -560,7 +805,7 @@ namespace Chalkak
             hkMods[index] = mods;
             hkKeys[index] = key;
             ResumeHotkey(index);
-            if (key == Keys.None || registered[index])
+            if (HotkeyOk(index))
             {
                 SaveSettings();
                 RefreshSettings();
@@ -627,7 +872,7 @@ namespace Chalkak
         int hideMode;
         bool tucked, dockRight, menuOpen;
         Rectangle outBounds;
-        int idleTicks;
+        int idleTicks, hoverTicks;
         readonly Stopwatch clock = Stopwatch.StartNew();
         long lastAutoHideMs = -1000;
         Point lastAutoHidePoint;
@@ -647,14 +892,18 @@ namespace Chalkak
             public Bitmap Image;
             public int Seq, Feedback;
             public long Bytes;
-            public bool Copy, Copied, Jpeg;
+            public bool Copy, Jpeg, RemoteFit, Fitted;
+            public ClipboardWrite Written;
+            public uint Clipboard;
+            public byte[] OriginalPng;
             public string Directory, Name;
         }
 
         readonly Queue<SaveJob> saveQueue = new Queue<SaveJob>();
         long saveBytes;
         bool saveWorkerRunning, latestSaving;
-        bool HasLatestCapture { get { return latestSaving || lastPath != null || thumb != null; } }
+        bool HasLatestFile { get { return lastPath != null; } }
+        bool HasLatestCapture { get { return latestSaving || HasLatestFile; } }
         readonly List<KeyValuePair<int, string>> recent = new List<KeyValuePair<int, string>>();
         Action<string> afterSave;
 
@@ -704,6 +953,7 @@ namespace Chalkak
         int savedDpi;
         bool hasSaved;
 
+        readonly string settingsFile;
         static string SettingsPath
         {
             get
@@ -718,8 +968,12 @@ namespace Chalkak
             get { return CaptureFolder.Resolve(saveDir); }
         }
 
-        public MainForm()
+        public MainForm() : this(new ClipboardTarget()) { }
+
+        internal MainForm(ClipboardTarget target, string settingsPath = null)
         {
+            clipboardTarget = target;
+            settingsFile = settingsPath ?? SettingsPath;
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -740,8 +994,7 @@ namespace Chalkak
                 Flash(L.T("ocr_reading"), StatusKind.Busy, L.T("ocr_reading_short"), false);
                 statusTimer.Stop();
             };
-            statusTimer.Interval = 2200;
-            statusTimer.Tick += delegate { statusTimer.Stop(); status = statusShort = null; statusKind = StatusKind.None; Invalidate(); };
+            statusTimer.Tick += delegate { ClearStatus(); };
             tip.InitialDelay = 600;
             tip.ReshowDelay = 200;
 
@@ -750,7 +1003,7 @@ namespace Chalkak
             menu.Popup += delegate { menuOpen = true; FillMenu(menu); };
             menu.Collapse += delegate { menuOpen = false; idleTicks = 0; };
             ContextMenu = menu;
-            drawerTimer.Interval = 200;
+            drawerTimer.Interval = 150;
             drawerTimer.Tick += delegate { DrawerTick(); };
             slideTimer.Interval = 15;
             slideTimer.Tick += delegate { AdvanceSlide(); };
@@ -758,7 +1011,8 @@ namespace Chalkak
             // 트레이 아이콘: 왼쪽 버튼은 창 앞으로, 오른쪽 버튼은 같은 메뉴
             ContextMenu trayMenu = new ContextMenu();
             trayMenu.MenuItems.Add("-");
-            trayMenu.Popup += delegate { FillMenu(trayMenu); };
+            trayMenu.Popup += delegate { menuOpen = true; FillMenu(trayMenu); };
+            trayMenu.Collapse += delegate { menuOpen = false; idleTicks = hoverTicks = 0; };
             tray.Icon = Icon ?? SystemIcons.Application;
             tray.Text = L.T("app");
             tray.ContextMenu = trayMenu;
@@ -874,17 +1128,41 @@ namespace Chalkak
             public Beacon(MainForm owner)
             {
                 this.owner = owner;
-                CreateHandle(new CreateParams());
+                CreateHandle(new CreateParams { Caption = AppIpc.ReceiverName });
             }
 
             protected override void WndProc(ref Message m)
             {
+                if (m.Msg == AppIpc.CopyData)
+                {
+                    AppCommand command = AppIpc.Receive(m.WParam, m.LParam);
+                    m.Result = command != null && owner.QueueCommand(command) ? new IntPtr(1) : IntPtr.Zero;
+                    return;
+                }
                 if (m.Msg == WM_SHOWME) { owner.ShowMe(); return; }
                 if (m.Msg == WM_QUITME) { owner.Close(); return; }
                 base.WndProc(ref m);
             }
         }
         Beacon beacon;
+
+        internal bool QueueCommand(AppCommand command)
+        {
+            if (!CaptureWindowAvailable) return false;
+            PostResult(null, delegate
+            {
+                switch (command.Name)
+                {
+                    case "": ShowMe(); break;
+                    case "--capture": StartCapture(false); break;
+                    case "--capture-monitor": StartCapture(true); break;
+                    case "--ocr-screen": StartCapture(false, true); break;
+                    case "--ocr-file": ReadImage(command.Path, OcrLanguage, true, false, true); break;
+                    case "--toggle-hotkeys": ToggleHotkeys(); break;
+                }
+            });
+            return true;
+        }
 
         internal void CreateMessageReceiver()
         {
@@ -914,8 +1192,7 @@ namespace Chalkak
         {
             if (capturing) return;
             Show();
-            UntuckNow();
-            Bounds = Clamp(Bounds);
+            RestoreDisplay();
             Activate();
             Native.SetForegroundWindow(Handle);
         }
@@ -993,11 +1270,25 @@ namespace Chalkak
             Bounds = Clamp(b);
         }
 
-        // 서랍: 창 크기는 그대로 두고 화면 가장자리 밖으로 미끄러뜨린다. 다 들어가면 5px 띠만 남는다.
-        // slide는 0(다 나옴)에서 1(다 들어감)까지.
+        void MoveDrawerAcross()
+        {
+            if (!layoutReady || hideMode != 1 || capturing) return;
+            RestoreDisplay();
+            Rectangle b = Bounds;
+            Rectangle work = Screen.FromRectangle(b).WorkingArea;
+            dockRight = !dockRight;
+            b.X = dockRight ? work.Right - b.Width : work.Left;
+            Bounds = outBounds = Clamp(b, work);
+            idleTicks = hoverTicks = 0;
+            RaiseTop();
+            SaveSettings();
+        }
+
+        // Slide from fully open (0) to a five-pixel handle (1).
         void Tuck()
         {
             if (tucked) return;
+            hoverTicks = 0;
             if (slide <= 0) outBounds = Bounds;
             tucked = true;
             mouseDown = false;
@@ -1008,7 +1299,7 @@ namespace Chalkak
 
         void Untuck()
         {
-            idleTicks = 0;
+            idleTicks = hoverTicks = 0;
             if (!tucked) return;
             tucked = false;
             RaiseTop();
@@ -1025,7 +1316,7 @@ namespace Chalkak
         // 크기나 위치를 바로 바꿔야 할 때: 애니메이션 없이 제자리로
         void UntuckNow()
         {
-            idleTicks = 0;
+            idleTicks = hoverTicks = 0;
             tucked = false;
             if (!sliding && slide <= 0) return;
             slideTimer.Stop();
@@ -1133,26 +1424,37 @@ namespace Chalkak
             Update();
         }
 
+        internal bool ShouldOpenDrawer(bool near, bool fullscreen)
+        {
+            if (!near || DrawerClick || fullscreen || menuOpen)
+            {
+                hoverTicks = 0;
+                return false;
+            }
+            return ++hoverTicks >= 2;
+        }
+
         void DrawerTick()
         {
-            if (hideMode != 1 || !Visible || capturing) return;
+            if (hideMode != 1 || !Visible || capturing || !layoutReady) { hoverTicks = 0; return; }
             Point c = Cursor.Position;
             bool inside = Rectangle.Inflate(Bounds, S(6), S(6)).Contains(c);
             if (tucked)
             {
-                if (menuOpen) return;
+                if (menuOpen) { hoverTicks = 0; return; }
                 // 띠를 정확히 겨누지 않아도, 붙어 있는 화면 가장자리 근처로 마우스를 밀면 나온다
                 int edge = dockRight ? outBounds.Right : outBounds.X;
                 // 창이 있는 쪽으로 24px, 가장자리 너머(옆 모니터)로 10px
                 int d = dockRight ? edge - c.X : c.X - edge;
                 bool near = d <= S(24) && d >= -S(10)
                     && c.Y >= outBounds.Y - S(20) && c.Y <= outBounds.Bottom + S(20);
-                if (near) Untuck();
-                else if (++idleTicks % 5 == 0) RaiseTop();   // 들어가 있는 동안에도 1초마다, 띠가 다른 창에 덮이지 않게
+                if (ShouldOpenDrawer(near, near && !DrawerClick && Foreground.IsFullscreen())) Untuck();
+                else if (++idleTicks % 7 == 0) RaiseTop();
                 return;
             }
-            if (inside || menuOpen || sizing || MouseButtons != MouseButtons.None || status != null) { idleTicks = 0; return; }
-            if (++idleTicks >= 4) Tuck();
+            if (inside || menuOpen || sizing || MouseButtons != MouseButtons.None || status != null ||
+                (settings != null && !settings.IsDisposed && settings.Visible)) { idleTicks = 0; return; }
+            if (++idleTicks >= 5) Tuck();
         }
 
         protected override void OnDeactivate(EventArgs e)
@@ -1190,16 +1492,89 @@ namespace Chalkak
             return b;
         }
 
+        static bool OnCurrentScreen(Rectangle bounds)
+        {
+            foreach (Screen screen in Screen.AllScreens)
+                if (screen.WorkingArea.IntersectsWith(bounds)) return true;
+            return false;
+        }
+
+        static Rectangle Reachable(Rectangle bounds)
+        {
+            if (OnCurrentScreen(bounds)) return Clamp(bounds);
+            Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            return Clamp(new Rectangle(work.Right - bounds.Width, work.Bottom - bounds.Height, bounds.Width, bounds.Height), work);
+        }
+
+        void RestoreDisplay()
+        {
+            if (!layoutReady || restoring || !CaptureWindowAvailable) return;
+            restoring = true;
+            try
+            {
+                float oldScale = s;
+                // Preserve logical dimensions before relocating from a larger, disconnected display.
+                Size originalSize = OpenBounds.Size;
+                if (tucked || sliding || slide > 0)
+                {
+                    outBounds = Reachable(outBounds);
+                    UntuckNow();
+                }
+                Bounds = Reachable(Bounds);
+                SetScale(WindowScale());
+                Rectangle work = Screen.FromRectangle(Bounds).WorkingArea;
+                double ratio = s / oldScale;
+                normalSize = ScaledSize(normalSize, ratio, work.Size);
+                Bounds = Clamp(new Rectangle(Bounds.Location, ScaledSize(originalSize, ratio, work.Size)), work);
+                if (hideMode == 1 && !sizing) SnapToEdge();
+                outBounds = Bounds;
+                UpdateCompact();
+                DoLayout(ClientSize.Width, ClientSize.Height);
+                Invalidate();
+            }
+            finally { restoring = false; }
+        }
+
+        void CancelSelection()
+        {
+            if (pendingCapture != null) CancelPendingCapture(null, EventArgs.Empty);
+            if (activeOverlay != null && !activeOverlay.IsDisposed) activeOverlay.DialogResult = DialogResult.Cancel;
+        }
+
+        void DisplaySettingsChanged(object sender, EventArgs args)
+        {
+            if (!CaptureWindowAvailable) return;
+            PostResult(null, delegate
+            {
+                CancelSelection();
+                RestoreDisplay();
+            });
+        }
+
+        void SessionChanged(object sender, SessionSwitchEventArgs args)
+        {
+            if (!CaptureWindowAvailable) return;
+            bool disconnect = args.Reason == SessionSwitchReason.SessionLock ||
+                args.Reason == SessionSwitchReason.RemoteDisconnect || args.Reason == SessionSwitchReason.ConsoleDisconnect ||
+                args.Reason == SessionSwitchReason.SessionLogoff;
+            PostResult(null, delegate
+            {
+                if (disconnect) CancelSelection();
+                else
+                {
+                    RestoreDisplay();
+                    if (YieldRemote) OnForeground(foregroundHook, 3, IntPtr.Zero, 0, 0, 0, 0);
+                }
+            });
+        }
+
         void EnsureRestored()
         {
             if (layoutReady) return;
             layoutReady = true;
             SetScale(WindowScale());
             restoring = true;
-            bool usable = false;
-            if (hasSaved)
-                foreach (Screen sc in Screen.AllScreens)
-                    if (sc.WorkingArea.IntersectsWith(savedBounds)) usable = true;
+            bool usable = hasSaved && OnCurrentScreen(savedBounds);
             if (usable)
             {
                 Bounds = Clamp(savedBounds);
@@ -1225,7 +1600,8 @@ namespace Chalkak
             }
             restoring = false;
             if (normalSize.Width < S(150) || normalSize.Height < S(120)) normalSize = DefaultSize2;
-            Bounds = Clamp(Bounds);
+            normalSize = ScaledSize(normalSize, 1.0, work.Size);
+            Bounds = Clamp(Bounds, work);
             UpdateCompact();
             tray.Visible = true;
             ApplyHideMode();
@@ -1261,6 +1637,14 @@ namespace Chalkak
         {
             if (disposing)
             {
+                if (eventsSubscribed)
+                {
+                    SystemEvents.DisplaySettingsChanged -= DisplaySettingsChanged;
+                    SystemEvents.SessionSwitch -= SessionChanged;
+                    eventsSubscribed = false;
+                }
+                RemoveForegroundHook();
+                CancelSelection();
                 if (settings != null && !settings.IsDisposed) settings.Dispose();
                 if (fTitle != null) { fTitle.Dispose(); fTitle = null; }
                 if (fBody != null) { fBody.Dispose(); fBody = null; }
@@ -1291,12 +1675,19 @@ namespace Chalkak
             // 캡처 제외 속성(WDA_EXCLUDEFROMCAPTURE)은 쓰지 않는다: 원격 접속이나 화면 공유로 볼 때
             // 창 자체가 보이지 않게 된다. 대신 찍는 순간에만 창을 숨긴다.
             // 기본값은 Ctrl+Shift+A(영역), Ctrl+Shift+D(마우스가 있는 모니터 전체)
-            for (int i = 0; i < hkKeys.Length; i++) if (i != suspendedSlot) ResumeHotkey(i);
+            if (!eventsSubscribed)
+            {
+                SystemEvents.DisplaySettingsChanged += DisplaySettingsChanged;
+                SystemEvents.SessionSwitch += SessionChanged;
+                eventsSubscribed = true;
+            }
+            if (!SetYieldRemote(YieldRemote)) Flash(L.T("hk_yield_failed"), false, L.T("failed_short"), true);
             ApplyTheme();
         }
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
+            RemoveForegroundHook();
             for (int i = 0; i < hkKeys.Length; i++) UnregisterHotkey(i);
             base.OnHandleDestroyed(e);
         }
@@ -1368,36 +1759,45 @@ namespace Chalkak
 
                 case 0x007E: // WM_DISPLAYCHANGE — 모니터 구성이 바뀌면 서랍과 위치를 다시 맞춘다
                     base.WndProc(ref m);
-                    if (tucked || slide > 0 || sliding) UntuckNow();
-                    Bounds = Clamp(Bounds);
-                    if (hideMode == 1 && !sizing) SnapToEdge();
-                    Invalidate();
+                    CancelSelection();
+                    RestoreDisplay();
                     return;
 
                 case 0x02E0: // WM_DPICHANGED
                 {
+                    if (!layoutReady || restoring) return;
                     bool wasTucked = tucked || slide > 0 || sliding;
-                    if (wasTucked) UntuckNow();
+                    Rectangle original = OpenBounds;
                     float old = s;
-                    int dpi = (int)(m.WParam.ToInt64() & 0xFFFF);
-                    if (dpi > 0) SetScale(dpi / 96f);
-                    if (!restoring)
+                    restoring = true;
+                    try
                     {
-                        float k = s / old;
-                        normalSize = new Size((int)Math.Round(normalSize.Width * k), (int)Math.Round(normalSize.Height * k));
                         if (wasTucked)
                         {
-                            Rectangle b = Bounds;
-                            Bounds = Clamp(new Rectangle(b.X, b.Y, (int)Math.Round(b.Width * k), (int)Math.Round(b.Height * k)));
+                            outBounds = Reachable(original);
+                            UntuckNow();
+                        }
+                        int dpi = (int)(m.WParam.ToInt64() & 0xFFFF);
+                        if (dpi > 0) SetScale(dpi / 96f);
+                        float k = s / old;
+                        if (wasTucked)
+                        {
+                            Rectangle work = Screen.FromRectangle(outBounds).WorkingArea;
+                            Bounds = Clamp(new Rectangle(outBounds.Location, ScaledSize(original.Size, k, work.Size)), work);
                         }
                         else
                         {
                             Native.RECT rc = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));
                             Bounds = Clamp(Rectangle.FromLTRB(rc.Left, rc.Top, rc.Right, rc.Bottom));
                         }
+                        normalSize = ScaledSize(normalSize, k, Screen.FromRectangle(Bounds).WorkingArea.Size);
                         if (hideMode == 1 && !sizing) SnapToEdge();
+                        outBounds = Bounds;
+                        UpdateCompact();
+                        DoLayout(ClientSize.Width, ClientSize.Height);
+                        Invalidate();
                     }
-                    Invalidate();
+                    finally { restoring = false; }
                     return;
                 }
 
@@ -1413,17 +1813,13 @@ namespace Chalkak
                     if (m.WParam.ToInt32() == HotkeyId && registered[0]) StartCapture(false);
                     else if (m.WParam.ToInt32() == HotkeyId + 1 && registered[1]) StartCapture(true);
                     else if (m.WParam.ToInt32() == HotkeyId + 2 && registered[2]) StartOcrFromLast(null);
+                    else if (m.WParam.ToInt32() == HotkeyId + 3 && registered[3]) StartCapture(false, true);
                     return;
 
                 case 0x001A: // WM_SETTINGCHANGE — 밝은/어두운 테마 따라가기
                     base.WndProc(ref m);
                     ApplyTheme();
-                    if (m.WParam.ToInt64() == 0x002F && layoutReady)
-                    {
-                        UntuckNow();
-                        Bounds = Clamp(Bounds);
-                        if (hideMode == 1 && !sizing) SnapToEdge();
-                    }
+                    if (m.WParam.ToInt64() == 0x002F) RestoreDisplay();
                     return;
             }
 
@@ -1467,9 +1863,9 @@ namespace Chalkak
         }
 
         static readonly HashSet<string> NumericSettings = new HashSet<string> {
-            "x", "y", "w", "h", "nw", "nh", "dpi", "top", "vert", "hide", "fmt", "copy",
-            "m_ocr", "m_scr", "m_fld", "m_cpy", "mi_ocr", "mi_scr", "mi_fld",
-            "ocr_txt", "ocr_txt_loc", "ocr_txt_append", "closetip", "k0m", "k0k", "k1m", "k1k", "k2m", "k2k"
+            "x", "y", "w", "h", "nw", "nh", "dpi", "top", "vert", "hide", "fmt", "copy", "clip_remote_fit",
+            "hk_yield_remote", "drawer_click", "m_ocr", "m_scr", "m_fld", "m_cpy", "mi_ocr", "mi_scr", "mi_fld",
+            "ocr_txt", "ocr_txt_loc", "ocr_txt_append", "closetip", "k0m", "k0k", "k1m", "k1k", "k2m", "k2k", "k3m", "k3k"
         };
         readonly List<string> extraSettings = new List<string>();
         bool settingsLoadFailed;
@@ -1485,7 +1881,7 @@ namespace Chalkak
             try
             {
                 Dictionary<string, int> d = new Dictionary<string, int>();
-                foreach (string line in File.ReadAllLines(SettingsPath))
+                foreach (string line in File.ReadAllLines(settingsFile))
                 {
                     int i = line.IndexOf('=');
                     if (i <= 0) continue;
@@ -1532,10 +1928,19 @@ namespace Chalkak
                 if (d.ContainsKey("ocr_txt_loc") && d["ocr_txt_loc"] >= 0 && d["ocr_txt_loc"] <= 2) OcrTxtLoc = d["ocr_txt_loc"];
                 if (d.ContainsKey("fmt")) format = d["fmt"] == 1 ? 1 : 0;
                 if (d.ContainsKey("copy")) copyOn = d["copy"] != 0;
+                if (d.ContainsKey("clip_remote_fit")) ClipRemoteFit = d["clip_remote_fit"] == 1;
+                if (d.ContainsKey("hk_yield_remote")) YieldRemote = d["hk_yield_remote"] == 1;
+                if (d.ContainsKey("drawer_click")) DrawerClick = d["drawer_click"] == 1;
                 if (d.ContainsKey("closetip")) closeTipShown = d["closetip"] != 0;
                 for (int i = 0; i < hkKeys.Length; i++)
                 {
                     string m = "k" + i + "m", k = "k" + i + "k";
+                    if (d.ContainsKey(k) && d[k] == 0)
+                    {
+                        hkMods[i] = 0;
+                        hkKeys[i] = Keys.None;
+                        continue;
+                    }
                     if (d.ContainsKey(m) && d[m] >= 0 && d[m] <= 7 && d.ContainsKey(k) && d[k] >= 8 && d[k] <= 0xFE)
                     {
                         uint mods = (uint)d[m];
@@ -1549,18 +1954,19 @@ namespace Chalkak
                         hkKeys[i] = key;
                     }
                 }
-                if (hkMods[0] == hkMods[1] && hkKeys[0] == hkKeys[1])
+                if (HotkeyAssigned(0) && hkMods[0] == hkMods[1] && hkKeys[0] == hkKeys[1])
                 {
                     hkMods[0] = hkMods[1] = 0x0002 | 0x0004;
                     hkKeys[0] = Keys.A;
                     hkKeys[1] = Keys.D;
                 }
-                for (int i = 0; i < 2; i++)
-                    if (hkKeys[2] == hkKeys[i] && hkMods[2] == hkMods[i])
-                    {
-                        hkKeys[2] = Keys.None;
-                        hkMods[2] = 0;
-                    }
+                for (int slot = 2; slot < hkKeys.Length; slot++)
+                    for (int prior = 0; prior < slot; prior++)
+                        if (HotkeyAssigned(slot) && hkKeys[slot] == hkKeys[prior] && hkMods[slot] == hkMods[prior])
+                        {
+                            hkKeys[slot] = Keys.None;
+                            hkMods[slot] = 0;
+                        }
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }
@@ -1599,12 +2005,14 @@ namespace Chalkak
                 lines.Add("hide=" + hideMode);
                 lines.Add("fmt=" + format);
                 lines.Add("copy=" + (copyOn ? 1 : 0));
-                lines.Add("k0m=" + hkMods[0]);
-                lines.Add("k0k=" + (int)hkKeys[0]);
-                lines.Add("k1m=" + hkMods[1]);
-                lines.Add("k1k=" + (int)hkKeys[1]);
-                lines.Add("k2m=" + hkMods[2]);
-                lines.Add("k2k=" + (int)hkKeys[2]);
+                lines.Add("clip_remote_fit=" + (ClipRemoteFit ? 1 : 0));
+                lines.Add("hk_yield_remote=" + (YieldRemote ? 1 : 0));
+                lines.Add("drawer_click=" + (DrawerClick ? 1 : 0));
+                for (int i = 0; i < hkKeys.Length; i++)
+                {
+                    lines.Add("k" + i + "m=" + hkMods[i]);
+                    lines.Add("k" + i + "k=" + (int)hkKeys[i]);
+                }
                 lines.Add("ocrlang=" + (OcrLanguage ?? ""));
                 lines.Add("m_ocr=" + (btnMainOcr ? 1 : 0));
                 lines.Add("m_scr=" + (btnMainScreen ? 1 : 0));
@@ -1621,7 +2029,7 @@ namespace Chalkak
                 lines.Add("dir=" + (saveDir ?? ""));
                 lines.Add("lang=" + L.Setting);
                 lines.Add("closetip=" + (closeTipShown ? 1 : 0));
-                string path = SettingsPath;
+                string path = settingsFile;
                 string folder = Path.GetDirectoryName(path);
                 Directory.CreateDirectory(folder);
                 string temp = Path.Combine(folder, Path.GetRandomFileName());
@@ -1673,9 +2081,14 @@ namespace Chalkak
                 delegate { StartCaptureSoon(180, false); }));
             menu.MenuItems.Add(new MenuItem(registered[1] ? L.T("menu_full") + "\t" + HotkeyText(1).Replace(" ", "") : L.T("menu_full"),
                 delegate { StartCaptureSoon(180, true); }));
+            menu.MenuItems.Add(L.T("menu_ocr_screen") + (registered[3] ? "\t" + HotkeyText(3).Replace(" ", "") : ""),
+                delegate { StartCaptureSoon(180, false, true); });
             if (!preview)
                 menu.MenuItems.Add(L.T("menu_ocr_last") + ocrShortcut, delegate { StartOcrFromLast(null); }).Enabled = HasLatestCapture;
             menu.MenuItems.Add("-");
+            menu.MenuItems.Add(new MenuItem(L.T(hotkeysPaused ? "menu_resume_hk" : "menu_pause_hk"),
+                delegate { ToggleHotkeys(); }) { Checked = hotkeysPaused });
+            if (hideMode == 1) menu.MenuItems.Add(L.T("menu_drawer_flip"), delegate { MoveDrawerAcross(); });
             menu.MenuItems.Add(new MenuItem(IsCompact ? L.T("expand") : L.T("shrink"), delegate { ToggleMini(); }));
             MenuItem shape = new MenuItem(L.T("mini_shape"));
             MenuItem sv = new MenuItem(L.T("shape_v"), delegate { SetMiniVertical(true); });
@@ -1712,7 +2125,10 @@ namespace Chalkak
                 foreach (KeyValuePair<int, string> entry in recent)
                 {
                     string path = entry.Value;
-                    list.MenuItems.Add(Path.GetFileName(path), delegate { OpenFile(path); });
+                    MenuItem item = list.MenuItems.Add(Path.GetFileName(path).Replace("&", "&&"));
+                    item.MenuItems.Add(L.T("menu_recent_open"), delegate { OpenFile(path); });
+                    item.MenuItems.Add(L.T("menu_recent_copy"), delegate { ReadImage(path, null, false); });
+                    item.MenuItems.Add(L.T("menu_recent_ocr"), delegate { ReadImage(path, OcrLanguage, true); });
                 }
                 menu.MenuItems.Add(list);
             }
@@ -1815,7 +2231,24 @@ namespace Chalkak
             if (rcClose.Contains(p)) return Hit.Close;
             if (rcFolder.Contains(p)) return Hit.Folder;
             if (rcPreview.Contains(p)) return Hit.Preview;
+            if (!compact && HeaderBounds.Contains(p)) return Hit.Header;
             return Hit.None;
+        }
+
+        Rectangle HeaderBounds { get { return new Rectangle(S(14), 0, rcSettings.X - S(20), S(40)); } }
+
+        void PaintStatusIcon(Graphics g, RectangleF box, Color color)
+        {
+            if (statusKind == StatusKind.Partial) Draw.Exclaim(g, box, color);
+            else if (statusKind == StatusKind.Busy)
+            {
+                using (Brush brush = new SolidBrush(color))
+                    for (int dot = 0; dot < 3; dot++)
+                        g.FillEllipse(brush, box.X + dot * box.Width / 3f, box.Y + box.Height * .4f,
+                            box.Width * .2f, box.Height * .2f);
+            }
+            else if (statusKind == StatusKind.Ok) Draw.Check(g, box, color);
+            else Draw.Cross(g, box, color);
         }
 
         RectangleF IconBox(Rectangle r)
@@ -1903,18 +2336,7 @@ namespace Chalkak
             int total = showLabel ? ic + gap + ts.Width : ic;
             int x0 = rcCapture.X + (rcCapture.Width - total) / 2;
             RectangleF box = new RectangleF(x0, rcCapture.Y + (rcCapture.Height - ic) / 2f, ic, ic);
-            if (flash)
-            {
-                if (statusKind == StatusKind.Partial) Draw.Exclaim(g, box, pal.Bg);
-                else if (statusKind == StatusKind.Busy)
-                {
-                    using (Brush brush = new SolidBrush(pal.Bg))
-                        for (int dot = 0; dot < 3; dot++)
-                            g.FillEllipse(brush, box.X + dot * ic / 3f, box.Y + ic * .4f, ic * .2f, ic * .2f);
-                }
-                else if (statusKind == StatusKind.Ok) Draw.Check(g, box, pal.Bg);
-                else Draw.Cross(g, box, pal.Bg);
-            }
+            if (flash) PaintStatusIcon(g, box, pal.Bg);
             else Draw.Viewfinder(g, box, pal.Bg);
             if (showLabel)
                 TextRenderer.DrawText(g, label, fTitle,
@@ -1952,10 +2374,20 @@ namespace Chalkak
             Draw.Sliders(g, IconBox(rcSettings), pal.Ink);
 
             // 머리글
-            Rectangle head = new Rectangle(S(14), 0, rcSettings.X - S(20), S(40));
+            Rectangle head = HeaderBounds;
+            if (status != null && head.Width >= S(16))
+            {
+                PaintStatusIcon(g, new RectangleF(head.X, (head.Height - S(14)) / 2f, S(14), S(14)), pal.Ink);
+                head.X += S(19);
+                head.Width -= S(19);
+            }
             if (head.Width > S(30))
-                TextRenderer.DrawText(g, status != null ? status : L.T("app"), status != null ? fBody : fTitle, head,
-                    pal.Ink, TextFlags | TextFormatFlags.EndEllipsis);
+            {
+                Font font = status == null ? fTitle : fBody;
+                if (status != null && TextRenderer.MeasureText(g, status, font, Size.Empty, TextFlags).Width > head.Width)
+                    font = fSmall;
+                TextRenderer.DrawText(g, status ?? L.T("app"), font, head, pal.Ink, TextFlags | TextFormatFlags.EndEllipsis);
+            }
 
             // 미리보기
             if (rcPreview.Height < S(24)) return;
@@ -2065,7 +2497,8 @@ namespace Chalkak
                 case Hit.Toggle: SetTip(compact ? L.T("expand") : L.T("shrink")); break;
                 case Hit.Close: SetTip(L.T("hide_to_tray")); break;
                 case Hit.Folder: SetTip(L.T("open_folder")); break;
-                case Hit.Preview: SetTip(lastPath != null ? L.T("preview_tip_v2") : null); break;
+                case Hit.Header: SetTip(status); break;
+                case Hit.Preview: SetTip(HasLatestFile ? L.T("preview_tip_v2") : null); break;
                 default: SetTip(null); break;
             }
         }
@@ -2104,11 +2537,8 @@ namespace Chalkak
                 tip.Hide(this);
                 Invalidate();
                 if (was == Hit.Preview && pressedCaptureSeq != captureSeq) return;
-                if (was == Hit.Preview && HasLatestCapture)
-                {
-                    if (lastPath != null) DragPreviewFile(lastPath);
-                    else waitingForDragFile = true;
-                }
+                if (was == Hit.Preview && HasLatestFile) DragPreviewFile(lastPath);
+                else if (was == Hit.Preview && latestSaving) waitingForDragFile = true;
                 else
                 {
                     // 어디를 잡아도 창이 움직인다
@@ -2195,6 +2625,11 @@ namespace Chalkak
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == (Keys.Control | Keys.C))
+            {
+                ActivateButton(Hit.Recopy);
+                return true;
+            }
             DoLayout(ClientSize.Width, ClientSize.Height);
             if (keyData == Keys.Tab || keyData == (Keys.Shift | Keys.Tab))
             {
@@ -2241,24 +2676,23 @@ namespace Chalkak
             pendingCapture = null;
         }
 
-        void StartCaptureSoon(int ms, bool full)
+        void StartCaptureSoon(int ms, bool full, bool textMode = false)
         {
             if (capturing || pendingCapture != null || !CaptureWindowAvailable) return;
             pendingCapture = new Timer { Interval = ms };
             pendingCapture.Tick += delegate
             {
                 CancelPendingCapture(null, EventArgs.Empty);
-                StartCapture(full);
+                StartCapture(full, textMode);
             };
             HandleDestroyed += CancelPendingCapture;
             pendingCapture.Start();
         }
 
         // full: 고르는 화면 없이, 마우스가 있는 모니터 한 대를 통째로 찍는다
-        void StartCapture(bool full)
+        void StartCapture(bool full, bool textMode = false)
         {
             if (capturing || pendingCapture != null || !CaptureWindowAvailable) return;
-            CancelOcr();
             capturing = true;
             Bitmap result = null;
             try
@@ -2292,18 +2726,22 @@ namespace Chalkak
                     {
                         Rectangle vs = SystemInformation.VirtualScreen;
                         using (Bitmap shot = Screens.Grab(vs))
-                        using (Overlay o = new Overlay(shot, vs, Screens.WindowRects(vs), cursor))
+                        using (Overlay o = new Overlay(shot, vs, Screens.WindowRects(vs), cursor, textMode))
                         {
                             EventHandler cancel = delegate { o.DialogResult = DialogResult.Cancel; };
                             HandleDestroyed += cancel;
+                            activeOverlay = o;
                             try
                             {
                                 DialogResult choice = o.ShowDialog(this);
                                 if (choice == DialogResult.Abort) throw new InvalidOperationException();
                                 if (choice == DialogResult.OK)
+                                {
+                                    textMode = o.TextMode;
                                     result = shot.Clone(o.Selection, PixelFormat.Format24bppRgb);
+                                }
                             }
-                            finally { HandleDestroyed -= cancel; }
+                            finally { activeOverlay = null; HandleDestroyed -= cancel; }
                         }
                     }
                 }
@@ -2331,7 +2769,7 @@ namespace Chalkak
                 {
                     Bitmap owned = result;
                     result = null;
-                    Deliver(owned);
+                    AcceptCapture(owned, textMode);
                 }
             }
             catch
@@ -2345,6 +2783,13 @@ namespace Chalkak
             }
         }
 
+        internal void AcceptCapture(Bitmap owned, bool textMode)
+        {
+            if (!textMode) { Deliver(owned); return; }
+            CancelOcr();
+            Recognize(owned, OcrLanguage, ocrSeq, clipboardTarget.Sequence);
+        }
+
         void SetTransitions(IntPtr hwnd, bool on)
         {
             try
@@ -2355,13 +2800,38 @@ namespace Chalkak
             catch { }
         }
 
-        enum ClipboardWrite { Written, Changed, Failed }
+        internal enum ClipboardWrite { Failed, Written, Changed }
+
+        // Keep native handles and encoding in the tested path without touching a user's clipboard in tests.
+        internal class ClipboardTarget
+        {
+            public virtual uint Sequence { get { return Native.GetClipboardSequenceNumber(); } }
+            public virtual bool Open(IntPtr owner) { return Native.OpenClipboard(owner); }
+            public virtual bool Empty() { return Native.EmptyClipboard(); }
+            public virtual bool Set(uint format, IntPtr block) { return Native.SetClipboardData(format, block) != IntPtr.Zero; }
+            public virtual void Close() { Native.CloseClipboard(); }
+        }
+
+        readonly ClipboardTarget clipboardTarget;
+
 
         sealed class ClipboardMemory : Microsoft.Win32.SafeHandles.SafeHandleZeroOrMinusOneIsInvalid
         {
-            public ClipboardMemory(int size) : base(true)
+            public ClipboardMemory(byte[] bytes) : base(true)
             {
-                SetHandle(Native.GlobalAlloc(2, (UIntPtr)(uint)size));
+                SetHandle(Native.GlobalAlloc(2, (UIntPtr)(uint)bytes.Length)); // GMEM_MOVEABLE
+                if (IsInvalid) throw new OutOfMemoryException();
+                IntPtr address = Native.GlobalLock(handle);
+                if (address == IntPtr.Zero) throw new OutOfMemoryException();
+                try { Marshal.Copy(bytes, 0, address, bytes.Length); }
+                finally { Native.GlobalUnlock(handle); }
+            }
+
+            public bool Publish(ClipboardTarget target, uint format)
+            {
+                if (!target.Set(format, handle)) return false;
+                SetHandleAsInvalid(); // Windows owns this block now.
+                return true;
             }
 
             protected override bool ReleaseHandle() { return Native.GlobalFree(handle) == IntPtr.Zero; }
@@ -2369,62 +2839,53 @@ namespace Chalkak
 
         Task<ClipboardWrite> TrySetClipboardTextIfUnchanged(string text, uint expectedSeq)
         {
-            byte[] bytes = Encoding.Unicode.GetBytes(text + "\0");
-            return PublishClipboardIfUnchanged(13, bytes, 0, bytes.Length, expectedSeq);
+            int request = ocrSeq;
+            return Task.Run(delegate
+            {
+                return PublishClipboard(13, Encoding.Unicode.GetBytes(text + "\0"), null, expectedSeq, request);
+            });
         }
 
-        async Task<ClipboardWrite> PublishClipboardIfUnchanged(uint formatId, byte[] data, int offset, int size, uint expectedSeq)
+        internal ClipboardWrite CopyImage(ClipboardImage image, uint expectedSeq, int request)
         {
-            if (expectedSeq == 0 || size <= 0) return ClipboardWrite.Failed;
-            int request = ocrSeq;
-            using (ClipboardMemory block = new ClipboardMemory(size))
+            return PublishClipboard(Native.RegisterClipboardFormatW("PNG"), image.Png, image.Dib, expectedSeq, request);
+        }
+
+        // Only called on workers. Create and destroy HWND_MESSAGE on the publishing thread.
+        ClipboardWrite PublishClipboard(uint format, byte[] bytes, byte[] dib, uint expectedSeq, int request)
+        {
+            if (format == 0 || expectedSeq == 0) return ClipboardWrite.Failed;
+            if (request != ocrSeq) return ClipboardWrite.Changed;
+            using (ClipboardMemory first = new ClipboardMemory(bytes))
+            using (ClipboardMemory second = dib == null ? null : new ClipboardMemory(dib))
             {
-                if (block.IsInvalid) return ClipboardWrite.Failed;
-                IntPtr memory = block.DangerousGetHandle();
-                IntPtr address = Native.GlobalLock(memory);
-                if (address == IntPtr.Zero) return ClipboardWrite.Failed;
-                try { Marshal.Copy(data, offset, address, size); }
-                finally { Native.GlobalUnlock(memory); }
-                for (int attempt = 0; attempt < 3; attempt++)
+                IntPtr owner = Native.CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0,
+                    new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (owner == IntPtr.Zero) return ClipboardWrite.Failed;
+                try
                 {
-                    if (!CaptureWindowAvailable || request != ocrSeq) return ClipboardWrite.Changed;
-                    if (Native.OpenClipboard(Handle))
+                    for (int attempt = 0; attempt < 10; attempt++)
                     {
+                        if (attempt > 0) Thread.Sleep(attempt * 10); // 10 + ... + 90 = 450 ms
+                        if (request != ocrSeq) return ClipboardWrite.Changed;
+                        if (!clipboardTarget.Open(owner)) continue;
                         try
                         {
-                            if (Native.GetClipboardSequenceNumber() != expectedSeq) return ClipboardWrite.Changed;
-                            if (!Native.EmptyClipboard() || Native.SetClipboardData(formatId, memory) == IntPtr.Zero)
+                            if (request != ocrSeq || clipboardTarget.Sequence != expectedSeq)
+                                return ClipboardWrite.Changed;
+                            if (!clipboardTarget.Empty() || !first.Publish(clipboardTarget, format)) return ClipboardWrite.Failed;
+                            if (second != null && !second.Publish(clipboardTarget, 8)) // CF_DIB
+                            {
+                                clipboardTarget.Empty(); // Never expose a partial image transaction.
                                 return ClipboardWrite.Failed;
-                            block.SetHandleAsInvalid(); // Windows owns the movable block after publication.
+                            }
                             return ClipboardWrite.Written;
                         }
-                        finally { Native.CloseClipboard(); }
+                        finally { clipboardTarget.Close(); }
                     }
-                    if (attempt < 2) await Task.Delay(60);
+                    return ClipboardWrite.Failed;
                 }
-                return ClipboardWrite.Failed;
-            }
-        }
-
-        static void CopyImage(Bitmap image)
-        {
-            using (Bitmap converted = image.PixelFormat == PixelFormat.Format24bppRgb ||
-                image.PixelFormat == PixelFormat.Format32bppRgb ? null :
-                image.Clone(new Rectangle(Point.Empty, image.Size), PixelFormat.Format24bppRgb))
-            using (MemoryStream file = new MemoryStream())
-            {
-                Bitmap rgb = converted ?? image;
-                rgb.Save(file, ImageFormat.Bmp);
-                // CF_DIB는 BMP 파일의 14바이트 파일 헤더 다음부터 시작한다.
-                const int fileHeader = 14;
-                using (MemoryStream dib = new MemoryStream(file.GetBuffer(), fileHeader,
-                    checked((int)file.Length - fileHeader), false))
-                {
-                    DataObject data = new DataObject();
-                    data.SetImage(rgb);
-                    data.SetData(DataFormats.Dib, false, dib);
-                    Clipboard.SetDataObject(data, true, 3, 60);
-                }
+                finally { Native.DestroyWindow(owner); }
             }
         }
 
@@ -2436,28 +2897,21 @@ namespace Chalkak
                 if (saveQueue.Count >= 4 || bytes > 128L * 1024 * 1024 - saveBytes)
                 {
                     bmp.Dispose();
-                    Flash(L.T("save_busy"), StatusKind.Busy, L.T("save_busy"), true);
+                    Flash(L.T("save_busy"), StatusKind.Busy, L.T("save_busy_short"), true);
                     return;
                 }
                 saveBytes += bytes;
             }
+            // Opening and cancelling a second selection must not discard a pending copy.
+            CancelOcr();
             SaveJob job = new SaveJob { Image = bmp, Bytes = bytes, Seq = ++captureSeq,
                 Feedback = ocrSeq, Copy = copyOn, Jpeg = format == 1, Directory = saveDir,
+                RemoteFit = ClipRemoteFit, Clipboard = copyOn ? clipboardTarget.Sequence : 0,
                 Name = DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss") };
             latestSaving = true;
-            lastPath = null;
+            ClearLatestFile();
             afterSave = null;
-            waitingForDragFile = false;
-            ClearFit();
-            if (thumb != null) { thumb.Dispose(); thumb = null; }
-            if (hot == Hit.Preview) SetTip(null);
-            statusTimer.Stop();
-            status = statusShort = null;
-            Invalidate();
-            if (job.Copy)
-            {
-                try { CopyImage(bmp); job.Copied = true; } catch { }
-            }
+            ClearStatus();
             lock (saveQueue)
             {
                 saveQueue.Enqueue(job);
@@ -2493,17 +2947,32 @@ namespace Chalkak
                 }
                 string path = null;
                 Bitmap small = null;
+                if (job.Copy)
+                {
+                    try
+                    {
+                        if (job.Feedback != ocrSeq) job.Written = ClipboardWrite.Changed;
+                        else
+                        {
+                            ClipboardImage image = ClipboardImage.Encode(job.Image, job.RemoteFit, out job.OriginalPng);
+                            job.Fitted = image.Fitted;
+                            job.Written = CopyImage(image, job.Clipboard, job.Feedback);
+                        }
+                    }
+                    catch { job.Written = ClipboardWrite.Failed; }
+                }
                 try
                 {
                     string stem = Path.Combine(CaptureFolder.Resolve(job.Directory), job.Name);
-                    path = SaveCapture(job.Image, stem, job.Jpeg ? ".jpg" : ".png", 1);
+                    path = SaveCapture(job.Image, stem, job.Jpeg ? ".jpg" : ".png", 1, job.OriginalPng);
                 }
                 catch { }
-                try { small = Screens.Thumb(job.Image, 900); } catch { }
+                try { if (path != null) small = Screens.Thumb(job.Image, 900); } catch { }
                 finally
                 {
                     job.Image.Dispose();
                     job.Image = null;
+                    job.OriginalPng = null;
                     lock (saveQueue) saveBytes -= job.Bytes;
                 }
                 PostResult(small, delegate(Bitmap b) { Saved(job, path, b); });
@@ -2526,7 +2995,7 @@ namespace Chalkak
             return stem + (n == 1 ? "" : " (" + n + ")") + ext;
         }
 
-        static string SaveCapture(Bitmap image, string stem, string ext, int n)
+        static string SaveCapture(Bitmap image, string stem, string ext, int n, byte[] originalPng)
         {
             string dir = Path.GetDirectoryName(stem);
             Directory.CreateDirectory(dir);
@@ -2537,7 +3006,8 @@ namespace Chalkak
                 using (stream)
                 {
                     ImageCodecInfo jpeg = ext == ".jpg" ? JpegCodec.Encoder : null;
-                    if (jpeg != null)
+                    if (ext == ".png" && originalPng != null) stream.Write(originalPng, 0, originalPng.Length);
+                    else if (jpeg != null)
                     {
                         using (EncoderParameters ep = new EncoderParameters(1))
                         {
@@ -2570,7 +3040,8 @@ namespace Chalkak
         void Saved(SaveJob job, string path, Bitmap small)
         {
             int seq = job.Seq;
-            bool copied = job.Copied, copy = job.Copy;
+            bool copied = job.Written == ClipboardWrite.Written;
+            bool copy = job.Copy && job.Written != ClipboardWrite.Changed;
             if (path != null)
             {
                 int index = recent.FindIndex(delegate(KeyValuePair<int, string> entry) { return entry.Key < seq; });
@@ -2581,6 +3052,8 @@ namespace Chalkak
             string message = !copy ? (saved ? "saved" : "save_failed")
                 : copied ? (saved ? "copied_saved" : "copied_not_saved")
                 : saved ? "saved_not_copied" : "save_failed";
+            bool fitted = copied && job.Fitted;
+            if (fitted) message = saved ? "clip_fitted_saved" : "clip_fitted_not_saved";
             bool failed = !saved || (copy && !copied);
             if (seq != captureSeq)
             {
@@ -2599,7 +3072,7 @@ namespace Chalkak
             if (job.Feedback == ocrSeq)
                 Flash(L.T(message), partial ? StatusKind.Partial : failed ? StatusKind.Error : StatusKind.Ok,
                     L.T(partial ? (saved ? "copy_failed_short" : "save_failed_short") :
-                        copied ? "copied_short" : saved ? "saved_short" : "failed_short"), failed);
+                        fitted ? "clip_fitted_short" : copied ? "copied_short" : saved ? "saved_short" : "failed_short"), failed || fitted);
             else if (failed && (!Visible || tucked)) NotifyTray(L.T(message));
             Action<string> next = afterSave;
             afterSave = null;
@@ -2612,6 +3085,15 @@ namespace Chalkak
             }
         }
 
+        void ClearStatus()
+        {
+            statusTimer.Stop();
+            status = statusShort = null;
+            statusKind = StatusKind.None;
+            if (hot == Hit.Header) SetTip(null);
+            Invalidate();
+        }
+
         void Flash(string text, bool ok, string shortText, bool notifyHidden)
         {
             Flash(text, ok ? StatusKind.Ok : StatusKind.Error, shortText, notifyHidden);
@@ -2622,7 +3104,9 @@ namespace Chalkak
             status = text;
             statusKind = kind;
             statusShort = shortText;
+            if (hot == Hit.Header) SetTip(status);
             statusTimer.Stop();
+            statusTimer.Interval = kind == StatusKind.Error || kind == StatusKind.Partial ? 4000 : 2200;
             statusTimer.Start();
             Invalidate();
             if (notifyHidden && (!Visible || tucked)) NotifyTray(text);
@@ -2639,12 +3123,11 @@ namespace Chalkak
 
         void WarnFailedHotkeys(bool visible)
         {
-            if (warnedHotkeys) return;
+            if (warnedHotkeys || HotkeysInactive) return;
             warnedHotkeys = true;
             List<string> failed = new List<string>();
-            if (!registered[0]) failed.Add(HotkeyText(0));
-            if (!registered[1]) failed.Add(HotkeyText(1));
-            if (HotkeyAssigned(2) && !registered[2]) failed.Add(HotkeyText(2));
+            for (int i = 0; i < hkKeys.Length; i++)
+                if (HotkeyAssigned(i) && !HotkeyOk(i)) failed.Add(HotkeyText(i));
             if (failed.Count == 0) return;
             string msg = L.F("hotkey_conflict", string.Join(", ", failed.ToArray()));
             if (visible) Flash(msg, false, L.T("failed_short"), false);
@@ -2677,12 +3160,7 @@ namespace Chalkak
 
         void ClearOcrProgress()
         {
-            if (statusKind == StatusKind.Busy)
-            {
-                status = statusShort = null;
-                statusKind = StatusKind.None;
-                Invalidate();
-            }
+            if (statusKind == StatusKind.Busy) ClearStatus();
         }
 
         internal void ProbeOcrAsync()
@@ -2695,6 +3173,7 @@ namespace Chalkak
                 {
                     probing = false;
                     capabilities = result;
+                    AutomaticLanguageTag = result.AutomaticTag;
                     if (settings != null && !settings.IsDisposed) settings.RefreshOcr();
                 });
             });
@@ -2796,7 +3275,7 @@ namespace Chalkak
             {
                 try
                 {
-                    string folder = OcrTextStore.ResolveFolder(CaptureFolder.Resolve(customCapture), location, customText, subfolder);
+                    string folder = OcrTextStore.ResolveFolder(customCapture, location, customText, subfolder);
                     OcrTextStore.Save(folder, text, daily, now);
                     done.TrySetResult(true);
                 }
@@ -2828,6 +3307,13 @@ namespace Chalkak
                     if (!CaptureWindowAvailable || work.Seq != ocrSeq) return;
                     if (savingText != null)
                     {
+                        if (written == ClipboardWrite.Changed)
+                        {
+                            Flash(L.T(saved ? "ocr_txt_saved" : "ocr_txt_failed"),
+                                saved ? StatusKind.Ok : StatusKind.Error,
+                                L.T(saved ? "saved_short" : "save_failed_short"), true);
+                            return;
+                        }
                         bool copied = written == ClipboardWrite.Written;
                         if (saved && copied)
                             Flash(L.F("ocr_copied_saved", OcrService.CountChars(result.Text)), StatusKind.Ok, L.T("copied_short"), true);
@@ -2868,26 +3354,31 @@ namespace Chalkak
                 Flash(L.T("ocr_need_capture"), StatusKind.Error, L.T("ocr_no_text_short"), true);
                 return;
             }
-            ReadLast(captureSeq, tag ?? OcrLanguage, true, tag != null);
+            ReadImage(null, tag ?? OcrLanguage, true, tag != null);
         }
 
-        void RecopyLast(int targetSeq) { ReadLast(targetSeq, null, false); }
-
-        void ReadLast(int targetSeq, string tag, bool text, bool explicitLanguage = false)
+        void RecopyLast(int targetSeq)
         {
-            if (targetSeq != captureSeq) return;
+            if (targetSeq == captureSeq && HasLatestCapture) ReadImage(null, null, false);
+        }
+
+        // A null path follows the newest capture, including a pending save. Recent entries stay pinned.
+        void ReadImage(string selectedPath, string tag, bool text, bool explicitLanguage = false, bool commandFile = false)
+        {
             CancelOcr();
             int seq = ocrSeq;
-            uint clipboard = Native.GetClipboardSequenceNumber();
+            uint clipboard = clipboardTarget.Sequence;
             Action<string> read = delegate(string path)
             {
                 if (seq != ocrSeq) return;
                 if (path == null) { ocrTimer.Stop(); FileFailed(null, null); return; }
-                pendingFileRead = delegate { DecodeLast(path, tag, text, explicitLanguage, seq, clipboard); };
+                bool fitRemote = ClipRemoteFit;
+                pendingFileRead = delegate { DecodeImage(path, tag, text, explicitLanguage, seq, clipboard, fitRemote, commandFile); };
                 StartPendingFileRead();
             };
             if (text) ocrTimer.Start();
-            if (latestSaving) afterSave = read;
+            if (selectedPath != null) read(selectedPath);
+            else if (latestSaving) afterSave = read;
             else read(lastPath);
         }
 
@@ -2900,31 +3391,37 @@ namespace Chalkak
             ThreadPool.QueueUserWorkItem(delegate { read(); });
         }
 
-        void DecodeLast(string path, string tag, bool text, bool explicitLanguage, int seq, uint clipboard)
+        void DecodeImage(string path, string tag, bool text, bool explicitLanguage, int seq, uint clipboard,
+            bool fitRemote, bool commandFile)
         {
             Bitmap decoded = null;
-            ArraySegment<byte> dib = new ArraySegment<byte>();
+            bool fitted = false;
+            ClipboardWrite written = ClipboardWrite.Failed;
             Exception error = null;
             try
             {
                 if (seq != ocrSeq) return;
-                using (FileStream file = File.OpenRead(path))
+                using (FileStream file = commandFile ? CommandImage.Open(path) : File.OpenRead(path))
                 {
                     if (seq != ocrSeq) return;
                     using (Bitmap source = new Bitmap(file))
                     {
                         if (seq != ocrSeq) return;
+                        if (commandFile && (long)source.Width * source.Height > 36000000)
+                            throw new InvalidDataException("Image dimensions exceed the OCR limit");
                         decoded = source.Clone(new Rectangle(Point.Empty, source.Size), PixelFormat.Format24bppRgb);
                     }
                 }
                 if (!text && seq == ocrSeq)
                 {
-                    using (MemoryStream bytes = new MemoryStream())
+                    try
                     {
-                        decoded.Save(bytes, ImageFormat.Bmp);
-                        const int header = 14;
-                        dib = new ArraySegment<byte>(bytes.GetBuffer(), header, checked((int)bytes.Length - header));
+                        byte[] original;
+                        ClipboardImage image = ClipboardImage.Encode(decoded, fitRemote, out original);
+                        fitted = image.Fitted;
+                        written = CopyImage(image, clipboard, seq);
                     }
+                    catch { written = ClipboardWrite.Failed; }
                 }
             }
             catch (Exception ex) { error = ex; }
@@ -2938,20 +3435,23 @@ namespace Chalkak
                     if (seq != ocrSeq) { if (image != null) image.Dispose(); return; }
                     if (error != null) { ocrTimer.Stop(); FileFailed(path, error); return; }
                     if (text) Recognize(image, tag, seq, clipboard, explicitLanguage);
-                    else PublishRecopy(dib, seq, clipboard);
+                    else if (written == ClipboardWrite.Written)
+                        Flash(L.T(fitted ? "clip_fitted" : "image_recopied"), true,
+                            L.T(fitted ? "clip_fitted_short" : "copied_short"), true);
+                    else if (written == ClipboardWrite.Failed)
+                        Flash(L.T("copy_failed_short"), false, L.T("copy_failed_short"), true);
                 });
             }
         }
 
-        async void PublishRecopy(ArraySegment<byte> dib, int seq, uint clipboard)
+        void ClearLatestFile()
         {
-            ClipboardWrite written;
-            try { written = await PublishClipboardIfUnchanged(8, dib.Array, dib.Offset, dib.Count, clipboard); }
-            catch (Exception) { written = ClipboardWrite.Failed; }
-            if (!CaptureWindowAvailable || seq != ocrSeq || written == ClipboardWrite.Changed) return;
-            if (written == ClipboardWrite.Written)
-                Flash(L.T("image_recopied"), true, L.T("copied_short"), true);
-            else Flash(L.T("copy_failed_short"), false, L.T("copy_failed_short"), true);
+            lastPath = null;
+            waitingForDragFile = false;
+            ClearFit();
+            if (thumb != null) { thumb.Dispose(); thumb = null; }
+            if (hot == Hit.Preview) SetTip(null);
+            Invalidate();
         }
 
         void ForgetMissingFile(string path, Exception error)
@@ -2959,11 +3459,7 @@ namespace Chalkak
             if (path != null && (error is FileNotFoundException || error is DirectoryNotFoundException))
             {
                 recent.RemoveAll(delegate(KeyValuePair<int, string> item) { return item.Value == path; });
-                if (lastPath == path)
-                {
-                    lastPath = null;
-                    if (hot == Hit.Preview) SetTip(null);
-                }
+                if (lastPath == path) ClearLatestFile();
             }
         }
 
@@ -3025,7 +3521,8 @@ namespace Chalkak
 
         void OpenLast()
         {
-            if (lastPath != null) OpenFile(lastPath);
+            if (HasLatestFile) OpenFile(lastPath);
+            else if (latestSaving) Flash(L.T("save_busy"), StatusKind.Busy, L.T("save_busy_short"), false);
         }
 
         void OpenFile(string path)
@@ -3042,20 +3539,23 @@ namespace Chalkak
         }
 
 #if DEBUG
-        internal Bitmap DebugRender(int w, int h, bool dark, float scale, Bitmap sample, string st, Hit hover)
+        internal Bitmap DebugRender(int w, int h, bool dark, float scale, Bitmap sample, string st, Hit hover,
+            StatusKind kind = StatusKind.Ok, string shortText = null)
         {
             SetScale(scale);
             pal = Palette.Get(dark);
             ClearFit();
             thumb = sample;
+            lastPath = sample == null ? null : "sample.png";
             status = st;
-            statusShort = null;
-            statusKind = StatusKind.Ok;
+            statusShort = shortText;
+            statusKind = kind;
             hot = hover;
             registered[0] = registered[1] = true;
             Bitmap b = new Bitmap((int)(w * scale), (int)(h * scale), PixelFormat.Format24bppRgb);
             using (Graphics g = Graphics.FromImage(b)) PaintTo(g, b.Width, b.Height);
             thumb = null;
+            lastPath = null;
             ClearFit();
             return b;
         }
@@ -3073,13 +3573,13 @@ namespace Chalkak
         const TextFormatFlags Measure = TextFormatFlags.Left | TextFormatFlags.SingleLine |
             TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
         static readonly string[] Tabs = { "tab_capture", "tab_buttons", "tab_ocr" };
-        static readonly string[] CaptureRows = { "row_hk_area", "row_hk_full", "row_folder", "row_format",
-            "row_copy", "mini_shape", "hide_mode", "always_top", "row_autostart", "row_lang" };
+        static readonly string[] CaptureRows = { "row_hk_area", "row_hk_full", "row_hk_yield", "row_folder", "row_format",
+            "row_copy", "row_clip_remote_fit", "mini_shape", "hide_mode", "row_drawer_click", "always_top", "row_autostart", "row_lang" };
         static readonly string[] ButtonRows = { "btn_target_main", "btn_preview_label", "btn_capture_fixed",
             "btn_ocr", "btn_screen", "btn_folder", "btn_recopy" };
-        static readonly string[] TextRows = { "row_hk_ocr_last", "row_ocr_lang", "row_ocr_txt_save",
+        static readonly string[] TextRows = { "row_hk_ocr_last", "row_hk_ocr", "row_ocr_lang", "row_ocr_txt_save",
             "row_ocr_txt_loc", "row_ocr_txt_mode" };
-        static readonly string[] CustomTextRows = { "row_hk_ocr_last", "row_ocr_lang", "row_ocr_txt_save",
+        static readonly string[] CustomTextRows = { "row_hk_ocr_last", "row_hk_ocr", "row_ocr_lang", "row_ocr_txt_save",
             "row_ocr_txt_loc", "row_ocr_txt_dir", "row_ocr_txt_mode" };
         int tab, headerHits, textFolderQuery;
         bool miniTarget;
@@ -3092,7 +3592,7 @@ namespace Chalkak
         int Rows
         {
             get { return tab == 0 ? CaptureRows.Length : tab == 1 ? ButtonRows.Length - (miniTarget ? 1 : 0) :
-                main.OcrTxtSave ? VisibleKeys.Length : 3; }
+                main.OcrTxtSave ? VisibleKeys.Length : 4; }
         }
         int HeaderHeight { get { return S(44) + S(36); } }
         int RowTop(int index)
@@ -3167,6 +3667,7 @@ namespace Chalkak
         {
             if (IsDisposed) return;
             RefreshFolderLabel();
+            RefreshTextFolderLabel();
             Text = L.T("settings_title");
             SetScale(s, dark);
             if (IsHandleCreated) UpdateWindowSize();
@@ -3256,10 +3757,12 @@ namespace Chalkak
         {
             int w = S(320);
             int pad = S(32) + S(16);
-            int chip0 = Math.Max(TextW(g, main.HotkeyText(0)), TextW(g, L.T("press_new_key"))) + S(20);
-            int chip1 = Math.Max(TextW(g, main.HotkeyText(1)), TextW(g, L.T("press_new_key"))) + S(20);
+            int chip0 = Math.Max(TextW(g, main.HotkeyText(0)), TextW(g, L.T("hk_clear_hint"))) + S(20);
+            int chip1 = Math.Max(TextW(g, main.HotkeyText(1)), TextW(g, L.T("hk_clear_hint"))) + S(20);
             int chip2 = Math.Max(TextW(g, main.HotkeyText(2)), TextW(g, L.T("hk_clear_hint"))) + S(20);
+            int chip3 = Math.Max(TextW(g, main.HotkeyText(3)), TextW(g, L.T("hk_clear_hint"))) + S(20);
             w = Math.Max(w, pad + TextW(g, L.T("row_hk_ocr_last")) + chip2);
+            w = Math.Max(w, pad + TextW(g, L.T("row_hk_ocr")) + chip3);
             w = Math.Max(w, pad + TextW(g, L.T("row_ocr_lang")) + S(180) + S(18));
             int folderW = Math.Min(TextW(g, folderLabel), S(170)) + S(18);
             int fmtW = SegWidth(g, new string[] { "PNG", "JPG" });
@@ -3273,6 +3776,9 @@ namespace Chalkak
             w = Math.Max(w, pad + TextW(g, L.T("row_folder")) + folderW);
             w = Math.Max(w, pad + TextW(g, L.T("row_format")) + fmtW);
             w = Math.Max(w, pad + TextW(g, L.T("row_copy")) + swW);
+            w = Math.Max(w, pad + TextW(g, L.T("row_clip_remote_fit")) + swW);
+            w = Math.Max(w, pad + TextW(g, L.T("row_hk_yield")) + swW);
+            w = Math.Max(w, pad + TextW(g, L.T("row_drawer_click")) + swW);
             w = Math.Max(w, pad + TextW(g, L.T("mini_shape")) + shapeW);
             w = Math.Max(w, pad + TextW(g, L.T("hide_mode")) + hideW);
             w = Math.Max(w, pad + TextW(g, L.T("always_top")) + swW);
@@ -3475,7 +3981,7 @@ namespace Chalkak
         void FinishHotkey(Keys k, uint mods)
         {
             if (Native.GetAsyncKeyState(0x5B) < 0 || Native.GetAsyncKeyState(0x5C) < 0) return;
-            bool clear = recording == 2 && mods == 0 && (k == Keys.Delete || k == Keys.Back);
+            bool clear = mods == 0 && (k == Keys.Delete || k == Keys.Back);
             if (clear) k = Keys.None;
             bool fkey = (k >= Keys.F1 && k <= Keys.F24) || k == Keys.PrintScreen;
             if (mods == 0 && !fkey && !clear) { Note(L.T("need_modifier")); return; }
@@ -3570,7 +4076,8 @@ namespace Chalkak
 
         static int ShortcutSlot(string key)
         {
-            return key == "row_hk_area" ? 0 : key == "row_hk_full" ? 1 : key == "row_hk_ocr_last" ? 2 : -1;
+            return key == "row_hk_area" ? 0 : key == "row_hk_full" ? 1 :
+                key == "row_hk_ocr_last" ? 2 : key == "row_hk_ocr" ? 3 : -1;
         }
 
         void OnFocusMoved()
@@ -3648,6 +4155,9 @@ namespace Chalkak
             switch (key)
             {
                 case "row_copy": return main.CopyOn;
+                case "row_clip_remote_fit": return main.ClipRemoteFit;
+                case "row_hk_yield": return main.YieldRemote;
+                case "row_drawer_click": return main.DrawerClick;
                 case "always_top": return main.HideMode == 1 || main.TopMost;
                 case "row_autostart": return autostartOn;
                 case "row_ocr_txt_save": return main.OcrTxtSave;
@@ -3668,6 +4178,12 @@ namespace Chalkak
                 case "row_folder": PickFolder(); break;
                 case "row_ocr_txt_dir": PickTextFolder(); break;
                 case "row_copy": main.CopyOn = !main.CopyOn; break;
+                case "row_hk_yield":
+                    if (main.SetYieldRemote(!main.YieldRemote)) main.SaveSettings();
+                    else Note(L.T("hk_yield_failed"));
+                    break;
+                case "row_drawer_click": main.DrawerClick = !main.DrawerClick; main.SaveSettings(); break;
+                case "row_clip_remote_fit": main.ClipRemoteFit = !main.ClipRemoteFit; main.SaveSettings(); break;
                 case "always_top":
                     if (main.HideMode == 1) Note(L.T("top_locked_drawer"));
                     else { main.TopMost = !main.TopMost; main.SaveSettings(); }
@@ -3946,7 +4462,7 @@ namespace Chalkak
         {
             bool rec = recording == index;
             bool failed = recording < 0 && main.HotkeyAssigned(index) && !main.HotkeyOk(index);
-            string text = rec ? L.T(index == 2 ? "hk_clear_hint" : "press_new_key") : main.HotkeyText(index);
+            string text = rec ? L.T("hk_clear_hint") : main.HotkeyText(index);
             int w = TextW(g, text) + S(20), h = S(26);
             Rectangle c = new Rectangle(row.Right - w, row.Y + (row.Height - h) / 2, w, h);
             DrawLabel(g, row, label, c.X - S(12), pal.Ink);
@@ -4273,7 +4789,7 @@ namespace Chalkak
             string dir = main.OcrTxtDir;
             if (String.IsNullOrEmpty(dir))
             {
-                textFolderLabel = L.T("ocr_txt_loc_custom");
+                textFolderLabel = L.T("ocr_txt_loc_same");
                 return;
             }
             if (!IsHandleCreated || IsDisposed || Disposing) return;
@@ -4454,27 +4970,30 @@ namespace Chalkak
         IntPtr shotDC, shotBmp, shotOld, blackDC, blackBmp, blackOld; // 화면에 빠르게 옮겨 그리기 위한 GDI 사본
         readonly Rectangle vs;
         readonly List<Rectangle> wins;
-        readonly Rectangle hintScreen;
         readonly Point initCursor;
         bool dragging, moved, locked;
         Rectangle lockedRect;
         int dragThreshold;
         Point start, cur;
         Rectangle hover, lastDirty, lastPill, feedbackScreen;
-        float s = 1f, initialScale;
+        float s = 1f;
         Font font;
 
         public Rectangle Selection { get; private set; }
+        public bool TextMode { get; private set; }
+        bool textKeyDown, spaceKeyDown;
 
-        public Overlay(Bitmap shot, Rectangle vs, List<Rectangle> wins, Point cursor)
+        public Overlay(Bitmap shot, Rectangle vs, List<Rectangle> wins, Point cursor, bool textMode = false)
         {
+            TextMode = textMode;
             this.shot = shot;
             this.vs = vs;
             this.wins = wins;
             this.initCursor = cursor;
-            s = initialScale = MonitorScale(cursor);
-            feedbackScreen = hintScreen = ScreenAt(new Point(cursor.X - vs.X, cursor.Y - vs.Y));
-            hover = HoverAt(new Point(cursor.X - vs.X, cursor.Y - vs.Y));
+            s = MonitorScale(cursor);
+            cur = new Point(cursor.X - vs.X, cursor.Y - vs.Y);
+            feedbackScreen = ScreenAt(cur);
+            hover = HoverAt(cur);
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -4555,9 +5074,8 @@ namespace Chalkak
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            initialScale = MonitorScale(initCursor);
-            feedbackScreen = hintScreen;
-            SetFeedbackScale(initialScale);
+            feedbackScreen = ScreenAt(cur);
+            SetFeedbackScale(MonitorScale(initCursor));
         }
 
         protected override void WndProc(ref Message m)
@@ -4578,8 +5096,9 @@ namespace Chalkak
             }
             Activate();
             Native.SetForegroundWindow(Handle);
-            hover = HoverAt(PointToClient(Cursor.Position));
-            Invalidate();
+            cur = PointToClient(Cursor.Position);
+            hover = HoverAt(cur);
+            Changed();
         }
 
         protected override void Dispose(bool disposing)
@@ -4626,16 +5145,18 @@ namespace Chalkak
         {
             Rectangle sel = Sel();
             Rectangle d = Rectangle.Inflate(sel, 4, 4);
-            Rectangle mon = ScreenAt(sel.Location);
-            Rectangle target = locked || (dragging && moved) ? mon : hintScreen;
-            if (feedbackScreen != target)
+            Point anchor = locked ? new Point(sel.X + sel.Width / 2, sel.Y + sel.Height / 2) : cur;
+            Rectangle mon = ScreenAt(anchor);
+            if (feedbackScreen != mon)
             {
-                feedbackScreen = target;
-                Point center = new Point(vs.X + target.X + target.Width / 2, vs.Y + target.Y + target.Height / 2);
-                SetFeedbackScale(target == hintScreen ? initialScale : MonitorScale(center));
+                feedbackScreen = mon;
+                SetFeedbackScale(MonitorScale(new Point(vs.X + mon.X + mon.Width / 2, vs.Y + mon.Y + mon.Height / 2)));
+                // Both the old and new monitors have a hint to repaint.
+                lastDirty = Rectangle.Empty;
             }
-            int px = Math.Min(sel.X - 4, Math.Max(mon.X, mon.Right - S(220)));
-            d = Rectangle.Union(d, new Rectangle(px, sel.Y - S(48), S(230), S(104)));
+            int px = Math.Max(mon.Left, Math.Min(sel.X - 4, mon.Right - S(220)));
+            int py = Math.Max(mon.Top, Math.Min(sel.Y - S(48), mon.Bottom - S(48)));
+            d = Rectangle.Union(d, new Rectangle(px, py, S(230), S(172)));
             if (!lastPill.IsEmpty) d = Rectangle.Union(d, Rectangle.Inflate(lastPill, 2, 2));
             if (lastDirty.IsEmpty) Invalidate();
             else Invalidate(Rectangle.Union(lastDirty, d));
@@ -4673,8 +5194,9 @@ namespace Chalkak
             }
             else
             {
-                Rectangle h = HoverAt(e.Location);
-                if (h != hover) { hover = h; Changed(); }
+                cur = e.Location;
+                Rectangle h = HoverAt(cur);
+                if (h != hover || !feedbackScreen.Contains(cur)) { hover = h; Changed(); }
             }
         }
 
@@ -4690,7 +5212,8 @@ namespace Chalkak
             base.OnMouseCaptureChanged(e);
             if (!dragging || Capture) return;
             dragging = moved = false;
-            hover = HoverAt(PointToClient(Cursor.Position));
+            cur = PointToClient(Cursor.Position);
+            hover = HoverAt(cur);
             lastDirty = Rectangle.Empty;
             Changed();
         }
@@ -4713,13 +5236,37 @@ namespace Chalkak
         {
             base.OnKeyDown(e);
             if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; return; }
-            if (e.KeyCode == Keys.Space && !locked)
+            if (e.KeyCode == Keys.T && e.Modifiers == Keys.None)
             {
-                lockedRect = Rectangle.Intersect(Sel(), new Rectangle(Point.Empty, shot.Size));
-                if (lockedRect.Width <= 0 || lockedRect.Height <= 0) return;
-                locked = true;
-                dragging = moved = false;
-                Invalidate();
+                if (!textKeyDown)
+                {
+                    textKeyDown = true;
+                    TextMode = !TextMode;
+                    Invalidate();
+                }
+                e.Handled = e.SuppressKeyPress = true;
+                return;
+            }
+            if (e.KeyCode == Keys.Space && e.Modifiers == Keys.None)
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                if (spaceKeyDown) return;
+                spaceKeyDown = true;
+                if (locked)
+                {
+                    locked = false;
+                    cur = PointToClient(Cursor.Position);
+                    hover = HoverAt(cur);
+                }
+                else
+                {
+                    lockedRect = Rectangle.Intersect(Sel(), new Rectangle(Point.Empty, shot.Size));
+                    if (lockedRect.Width <= 0 || lockedRect.Height <= 0) return;
+                    locked = true;
+                    dragging = moved = false;
+                }
+                lastDirty = Rectangle.Empty;
+                Changed();
             }
             else if (locked && e.KeyCode == Keys.Enter)
             {
@@ -4731,6 +5278,7 @@ namespace Chalkak
                 int dx = e.KeyCode == Keys.Left ? -1 : e.KeyCode == Keys.Right ? 1 : 0;
                 int dy = e.KeyCode == Keys.Up ? -1 : e.KeyCode == Keys.Down ? 1 : 0;
                 if (dx == 0 && dy == 0) return;
+                if (e.Control) { dx *= 10; dy *= 10; }
                 if (e.Shift)
                 {
                     lockedRect.Width = Math.Max(1, Math.Min(shot.Width - lockedRect.X, lockedRect.Width + dx));
@@ -4747,6 +5295,13 @@ namespace Chalkak
             e.Handled = e.SuppressKeyPress = true;
         }
 
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.T) textKeyDown = false;
+            if (e.KeyCode == Keys.Space) spaceKeyDown = false;
+            base.OnKeyUp(e);
+        }
+
         protected override bool IsInputKey(Keys keyData)
         {
             Keys key = keyData & Keys.KeyCode;
@@ -4759,21 +5314,44 @@ namespace Chalkak
             PaintTo(e.Graphics, e.ClipRectangle);
         }
 
-        void Pill(Graphics g, string text, float x, float y, bool centerX)
+        string HintText()
         {
-            SizeF ts = g.MeasureString(text, font);
-            float w = ts.Width + S(16), h = ts.Height + S(8);
-            if (centerX) x -= w / 2;
-            Draw.FillRound(g, new RectangleF(x, y, w, h), S(5), Color.FromArgb(232, 24, 24, 22));
+            if (locked) return L.T("overlay_hint_nudge");
+            if (dragging && moved) return null;
+            return L.F("overlay_hint", L.T(TextMode ? "overlay_hint_text_mode" : "overlay_hint_ocr"));
+        }
+
+        RectangleF BadgeBounds(Graphics g)
+        {
+            if (!TextMode) return RectangleF.Empty;
+            SizeF text = g.MeasureString(L.T("overlay_text_badge"), font);
+            float w = text.Width + S(24);
+            return new RectangleF(feedbackScreen.X + (feedbackScreen.Width - w) / 2, feedbackScreen.Y + S(10), w, text.Height + S(6));
+        }
+
+        RectangleF HintBounds(Graphics g)
+        {
+            string hint = HintText();
+            if (hint == null) return RectangleF.Empty;
+            int limit = Math.Max(1, feedbackScreen.Width - S(32));
+            SizeF text = g.MeasureString(hint, font, limit);
+            float w = Math.Min(limit, (float)Math.Ceiling(text.Width)) + S(16);
+            return new RectangleF(feedbackScreen.X + (feedbackScreen.Width - w) / 2, feedbackScreen.Y + S(40), w, text.Height + S(8));
+        }
+
+        void Pill(Graphics g, string text, RectangleF box)
+        {
+            Draw.FillRound(g, box, S(5), Color.FromArgb(232, 24, 24, 22));
             using (SolidBrush b = new SolidBrush(Color.FromArgb(245, 244, 240)))
-                g.DrawString(text, font, b, x + S(8), y + S(4));
+            using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString(text, font, b, box, format);
         }
 
         RectangleF SizePillBounds(Graphics g, Rectangle sel, string text)
         {
             SizeF ts = g.MeasureString(text, font);
             float w = ts.Width + S(16), h = ts.Height + S(8);
-            Rectangle mon = ScreenAt(sel.Location);
+            Rectangle mon = feedbackScreen;
             float y = sel.Y - h - S(7);
             bool inside = y < mon.Y + 2;
             if (inside) y = sel.Y + S(7);
@@ -4782,7 +5360,11 @@ namespace Chalkak
             if (x < mon.X + S(4)) x = mon.X + S(4);
             if (y + h > mon.Bottom - S(4)) y = mon.Bottom - S(4) - h;
             if (y < mon.Y + 2) y = mon.Y + 2;
-            return new RectangleF(x, y, w, h);
+            RectangleF badge = BadgeBounds(g), hint = HintBounds(g);
+            RectangleF size = new RectangleF(x, y, w, h);
+            if (size.IntersectsWith(badge) || size.IntersectsWith(hint))
+                size.Y = Math.Min(mon.Bottom - h - S(4), Math.Max(badge.Bottom, hint.Bottom) + S(5));
+            return size;
         }
 
         void Dim(IntPtr hdc, Rectangle r)
@@ -4840,18 +5422,22 @@ namespace Chalkak
                 string t = sel.Width + " × " + sel.Height;
                 RectangleF pb = SizePillBounds(g, sel, t);
                 lastPill = Rectangle.Ceiling(pb);
-                Pill(g, t, pb.X, pb.Y, false);
+                Pill(g, t, pb);
             }
-            if (locked || !(dragging && moved))
+            else lastPill = Rectangle.Empty;
+            if (TextMode)
             {
-                if (!locked) lastPill = Rectangle.Empty;
-                Pill(g, L.T(locked ? "overlay_hint_nudge" : "overlay_hint"),
-                    hintScreen.X + hintScreen.Width / 2f, hintScreen.Y + S(40), true);
+                RectangleF tag = BadgeBounds(g);
+                Draw.FillRound(g, tag, tag.Height / 2, Color.FromArgb(250, 247, 246, 243));
+                using (Brush ink = new SolidBrush(Color.FromArgb(31, 30, 28)))
+                    g.DrawString(L.T("overlay_text_badge"), font, ink, tag.X + S(12), tag.Y + S(3));
             }
+            string hint = HintText();
+            if (hint != null) Pill(g, hint, HintBounds(g));
         }
 
 #if DEBUG
-        internal static Bitmap DebugRender(bool drag, float scale)
+        internal static Bitmap DebugRender(bool drag, float scale, bool textMode = false, bool locked = false)
         {
             using (Bitmap shot = new Bitmap(1100, 640, PixelFormat.Format32bppRgb))
             {
@@ -4865,7 +5451,7 @@ namespace Chalkak
                 }
                 List<Rectangle> wins = new List<Rectangle>();
                 wins.Add(new Rectangle(160, 150, 620, 400));
-                using (Overlay o = new Overlay(shot, new Rectangle(0, 0, 1100, 640), wins, Point.Empty))
+                using (Overlay o = new Overlay(shot, new Rectangle(0, 0, 1100, 640), wins, Point.Empty, textMode))
                 {
                     o.s = scale;
                     o.hover = wins[0];
@@ -4875,6 +5461,7 @@ namespace Chalkak
                         o.start = new Point(190, 215);
                         o.cur = new Point(520, 400);
                     }
+                    if (locked) o.OnKeyDown(new KeyEventArgs(Keys.Space));
                     Bitmap b = new Bitmap(1100, 640, PixelFormat.Format24bppRgb);
                     using (Graphics g = Graphics.FromImage(b)) o.PaintTo(g, new Rectangle(0, 0, 1100, 640));
                     return b;
@@ -4882,6 +5469,225 @@ namespace Chalkak
             }
         }
 #endif
+    }
+
+    static class CommandImage
+    {
+        const int MaxBytes = 32 * 1024 * 1024;
+        const FileAttributes Invalid = FileAttributes.Device | FileAttributes.Directory | FileAttributes.ReparsePoint;
+        [StructLayout(LayoutKind.Sequential)]
+        struct AttributeTag { public FileAttributes Attributes; public uint Tag; }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern uint GetDriveType(string root);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+            uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll")] static extern uint GetFileType(SafeFileHandle handle);
+        [DllImport("kernel32.dll")] static extern bool GetFileInformationByHandleEx(
+            SafeFileHandle handle, int kind, out AttributeTag info, uint size);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder name, uint size, uint flags);
+
+        // No I/O in the receiver's synchronous WM_COPYDATA handler.
+        public static string ValidateName(string path)
+        {
+            if (String.IsNullOrEmpty(path) || path.Length < 4 || path.Length > 32740 ||
+                path[1] != ':' || !CaptureFolder.IsAbsolute(path))
+                throw new InvalidDataException("Expected a local absolute path");
+            string full = Path.GetFullPath(path);
+            if (!String.Equals(path.Replace('/', '\\'), full, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Non-canonical path");
+            string ext = Path.GetExtension(full).ToLowerInvariant();
+            if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".bmp")
+                throw new InvalidDataException("Unsupported image type");
+            return full;
+        }
+
+        // Revalidate the opened file in the decoding worker. Never follow a junction or use a network drive.
+        public static FileStream Open(string path)
+        {
+            string full = ValidateName(path);
+            string ext = Path.GetExtension(full).ToLowerInvariant();
+            uint drive = GetDriveType(Path.GetPathRoot(full));
+            if (drive != 2 && drive != 3 && drive != 5 && drive != 6)
+                throw new InvalidDataException("Not a local drive");
+            string current = Path.GetPathRoot(full);
+            foreach (string part in full.Substring(current.Length).Split('\\'))
+            {
+                current = Path.Combine(current, part);
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("Reparse point");
+            }
+            SafeFileHandle handle = CreateFile(@"\\?\" + full, 0x80000000, 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+            FileStream file = null;
+            try
+            {
+                AttributeTag tag;
+                if (handle.IsInvalid || GetFileType(handle) != 1 ||
+                    !GetFileInformationByHandleEx(handle, 9, out tag, 8) || (tag.Attributes & Invalid) != 0)
+                    throw new InvalidDataException("Not a regular file");
+                StringBuilder final = new StringBuilder(32768);
+                uint length = GetFinalPathNameByHandle(handle, final, (uint)final.Capacity, 0);
+                if (length == 0 || length >= final.Capacity ||
+                    !String.Equals(final.ToString(), @"\\?\" + full, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("File path changed");
+                file = new FileStream(handle, FileAccess.Read);
+                if (file.Length < 8 || file.Length > MaxBytes) throw new InvalidDataException("Invalid image length");
+                byte[] header = new byte[8];
+                if (file.Read(header, 0, header.Length) != header.Length ||
+                    !(ext == ".png" ? BitConverter.ToUInt64(header, 0) == 0x0a1a0a0d474e5089UL :
+                      ext == ".bmp" ? header[0] == 'B' && header[1] == 'M' :
+                      header[0] == 255 && header[1] == 216 && header[2] == 255))
+                    throw new InvalidDataException("Image signature mismatch");
+                file.Position = 0;
+                return file;
+            }
+            catch
+            {
+                if (file != null) file.Dispose();
+                else handle.Dispose();
+                throw;
+            }
+        }
+    }
+
+    sealed class AppCommand
+    {
+        public readonly string Name, Path;
+        AppCommand(string name, string path) { Name = name; Path = path; }
+
+        public static AppCommand Parse(string[] args) { return Parse(args, true); }
+
+        static AppCommand Parse(string[] args, bool checkFile)
+        {
+            if (args == null) return null;
+            if (args.Length == 0) return new AppCommand("", null);
+            if (args.Length == 1)
+            {
+                switch (args[0])
+                {
+                    case "--capture":
+                    case "--capture-monitor":
+                    case "--ocr-screen":
+                    case "--toggle-hotkeys":
+                        return new AppCommand(args[0], null);
+                }
+            }
+            if (args.Length != 2 || args[0] != "--ocr-file") return null;
+            try
+            {
+                if (checkFile) { using (CommandImage.Open(args[1])) { } }
+                else CommandImage.ValidateName(args[1]);
+                return new AppCommand(args[0], args[1]);
+            }
+            catch (Exception) { return null; }
+        }
+
+        public string WireText { get { return Path == null ? Name : Name + "\0" + Path; } }
+
+        public static AppCommand Decode(string text, bool checkFile)
+        {
+            if (text == null || text.Length > 32766) return null;
+            return Parse(text.Length == 0 ? new string[0] : text.Split('\0'), checkFile);
+        }
+    }
+
+    static class AppIpc
+    {
+        public const string ReceiverName = "Chalkak.CommandReceiver.v1";
+        const int Magic = 0x43484B31;
+        const int MaxBytes = 65536;
+        public const int CopyData = 0x004A;
+        [StructLayout(LayoutKind.Sequential)]
+        struct Packet { public IntPtr Magic; public int Bytes; public IntPtr Data; }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr SendMessageTimeout(IntPtr hwnd, int message, IntPtr sender, ref Packet packet,
+            uint flags, uint timeout, out IntPtr result);
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref int length);
+
+        [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+
+        // A window handle is a routing check, not authentication. Validate every message and
+        // open the image independently in the worker even when this check succeeds.
+        static bool Peer(IntPtr hwnd, out uint pid)
+        {
+            pid = 0;
+            if (hwnd == IntPtr.Zero || Native.GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == 0 ||
+                pid == GetCurrentProcessId()) return false;
+            IntPtr process = OpenProcess(0x1000, false, pid), token = IntPtr.Zero;
+            if (process == IntPtr.Zero) return false;
+            try
+            {
+                int length = 32768;
+                StringBuilder name = new StringBuilder(length);
+                if (!QueryFullProcessImageName(process, 0, name, ref length) ||
+                    !String.Equals(Application.ExecutablePath, name.ToString(), StringComparison.OrdinalIgnoreCase) ||
+                    !OpenProcessToken(process, 8, out token)) return false;
+                using (WindowsIdentity other = new WindowsIdentity(token))
+                using (WindowsIdentity self = WindowsIdentity.GetCurrent())
+                    return self.User != null && self.User.Equals(other.User);
+            }
+            catch (Exception) { return false; }
+            finally
+            {
+                if (token != IntPtr.Zero) CloseHandle(token);
+                CloseHandle(process);
+            }
+        }
+
+        public static AppCommand Receive(IntPtr sender, IntPtr payload)
+        {
+            uint pid;
+            if (payload == IntPtr.Zero || !Peer(sender, out pid)) return null;
+            Packet packet = (Packet)Marshal.PtrToStructure(payload, typeof(Packet));
+            if (packet.Magic != new IntPtr(Magic) || packet.Bytes < 2 || packet.Bytes > MaxBytes ||
+                (packet.Bytes & 1) != 0 || packet.Data == IntPtr.Zero) return null;
+            // Copy the bounded message before returning to the sender. No native pointer escapes.
+            string text = Marshal.PtrToStringUni(packet.Data, packet.Bytes / 2);
+            if (text[text.Length - 1] != '\0') return null;
+            return AppCommand.Decode(text.Substring(0, text.Length - 1), false);
+        }
+
+        public static int Forward(AppCommand command)
+        {
+            IntPtr receiver = IntPtr.Zero;
+            Native.EnumWindows(delegate(IntPtr hwnd, IntPtr unused)
+            {
+                StringBuilder caption = new StringBuilder(64);
+                Native.GetWindowText(hwnd, caption, caption.Capacity);
+                uint pid;
+                if (caption.ToString() != ReceiverName || !Peer(hwnd, out pid)) return true;
+                receiver = hwnd;
+                if (command.Name == "" || command.Name == "--capture" || command.Name == "--ocr-screen")
+                    Native.AllowSetForegroundWindow((int)pid);
+                return false;
+            }, IntPtr.Zero);
+            if (receiver == IntPtr.Zero) return 1460;
+            NativeWindow sender = new NativeWindow();
+            Packet packet = new Packet { Magic = new IntPtr(Magic) };
+            try
+            {
+                sender.CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
+                string wire = command.WireText;
+                packet.Bytes = checked((wire.Length + 1) * 2);
+                packet.Data = Marshal.StringToHGlobalUni(wire);
+                IntPtr result;
+                if (SendMessageTimeout(receiver, CopyData, sender.Handle, ref packet, 0x23, 3000, out result) == IntPtr.Zero)
+                    return 1460;
+                return result == new IntPtr(1) ? 0 : 87;
+            }
+            finally
+            {
+                if (packet.Data != IntPtr.Zero) Marshal.FreeHGlobal(packet.Data);
+                if (sender.Handle != IntPtr.Zero) sender.DestroyHandle();
+            }
+        }
     }
 
     static class Program
@@ -4925,9 +5731,20 @@ namespace Chalkak
             }
         }
 
-        [STAThread]
-        static void Main(string[] args)
+        static void EnableLongPaths()
         {
+            // Avoid a hard dependency on AppContext on older .NET Framework installations.
+            Type context = typeof(object).Assembly.GetType("System.AppContext");
+            MethodInfo setter = context == null ? null : context.GetMethod("SetSwitch", new Type[] { typeof(string), typeof(bool) });
+            if (setter == null) return;
+            setter.Invoke(null, new object[] { "Switch.System.IO.UseLegacyPathHandling", false });
+            setter.Invoke(null, new object[] { "Switch.System.IO.BlockLongPaths", false });
+        }
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            EnableLongPaths();
             // 모니터마다 배율이 달라도 실제 픽셀 그대로 캡처
             try { if (!Native.SetProcessDpiAwarenessContext(new IntPtr(-4))) Native.SetProcessDPIAware(); }
             catch { try { Native.SetProcessDPIAware(); } catch { } }
@@ -4942,9 +5759,11 @@ namespace Chalkak
             };
 
 #if DEBUG
-            if (args.Length == 2 && args[0] == "--render") { DebugRender(args[1]); return; }
+            if (args.Length == 2 && args[0] == "--render") { DebugRender(args[1]); return 0; }
 #endif
 
+            AppCommand command = AppCommand.Parse(args);
+            if (command == null) return 87;
             bool first;
             using (EventWaitHandle ready = new EventWaitHandle(false, EventResetMode.ManualReset,
                 "Chalkak.ReceiverReady"))
@@ -4952,21 +5771,21 @@ namespace Chalkak
             {
                 if (!first)
                 {
-                    // 이미 실행 중이면 그 창을 앞으로. 앞으로 나올 권한을 넘겨주지 않으면
-                    // 트레이 방식에서는 열리자마자 다시 숨어 버린다.
-                    try { Native.AllowSetForegroundWindow(-1); } catch { }
-                    ready.WaitOne(3000); // The first process may still be creating its receiver.
-                    Native.PostMessage((IntPtr)0xFFFF, MainForm.WM_SHOWME, IntPtr.Zero, IntPtr.Zero);
-                    return;
+                    if (!ready.WaitOne(3000)) return 1460;
+                    return AppIpc.Forward(command);
                 }
                 ready.Reset();
                 using (MainForm form = new MainForm())
                 {
                     form.CreateMessageReceiver();
+                    // A tray-only launch never raises Shown. Queue after creating the UI handle.
+                    IntPtr hwnd = form.Handle;
+                    if (command.Name != "") form.QueueCommand(command);
                     ready.Set();
                     Application.Run(form);
                 }
             }
+            return 0;
         }
 
 #if DEBUG
@@ -4989,6 +5808,12 @@ namespace Chalkak
                             L.Use(code); // MainForm.LoadSettings가 사용자 언어를 읽더라도 지정 언어를 유지
                             using (Bitmap b = f.DebugRender(300, 232, dark, 2f, null, null, Hit.None)) b.Save(Path.Combine(sub, tag + "-empty.png"));
                             using (Bitmap b = f.DebugRender(300, 232, dark, 2f, sample, st, Hit.Toggle)) b.Save(Path.Combine(sub, tag + "-shot.png"));
+                            using (Bitmap b = f.DebugRender(300, 232, dark, 2f, sample, L.T("ocr_txt_failed"), Hit.Header, StatusKind.Error))
+                                b.Save(Path.Combine(sub, tag + "-error.png"));
+                            using (Bitmap b = f.DebugRender(300, 232, dark, 2f, sample, L.T("ocr_copied_not_saved"), Hit.Header, StatusKind.Partial))
+                                b.Save(Path.Combine(sub, tag + "-partial.png"));
+                            using (Bitmap b = f.DebugRender(206, 44, dark, 2f, sample, L.T("save_busy"), Hit.None, StatusKind.Busy, L.T("save_busy_short")))
+                                b.Save(Path.Combine(sub, tag + "-mini-busy.png"));
                             using (Bitmap b = f.DebugRender(206, 44, dark, 2f, sample, null, Hit.None)) b.Save(Path.Combine(sub, tag + "-mini.png"));
                             using (Bitmap b = f.DebugRender(206, 44, dark, 2f, sample, st, Hit.Toggle)) b.Save(Path.Combine(sub, tag + "-mini-done.png"));
                             using (Bitmap b = f.DebugRender(84, 40, dark, 2f, sample, null, Hit.None)) b.Save(Path.Combine(sub, tag + "-tiny.png"));
@@ -5013,6 +5838,12 @@ namespace Chalkak
                 L.Use(code);
                 using (Bitmap b = Overlay.DebugRender(true, 1f))
                     b.Save(Path.Combine(sub, "overlay-drag.png"));
+                using (Bitmap b = Overlay.DebugRender(false, 1f, true))
+                    b.Save(Path.Combine(sub, "overlay-text.png"));
+                using (Bitmap b = Overlay.DebugRender(true, 1f, true))
+                    b.Save(Path.Combine(sub, "overlay-text-drag.png"));
+                using (Bitmap b = Overlay.DebugRender(true, 1.5f, true, true))
+                    b.Save(Path.Combine(sub, "overlay-tune.png"));
             }
             // 화면이 없는 세션(원격·서비스)에서는 실제 화면을 찍지 못한다. 그림 저장은 그와 상관없이 끝낸다.
             try

@@ -2,6 +2,15 @@
 
 All notable changes to Chalkak are documented here. Installers are available from the [official website](https://shrimpdev.win/en/programs/chalkak/).
 
+## [1.3.0]
+
+- Copy text directly from a screen selection with `T`, or recognize a local image from the command line. Small, hard-to-read text gets a second pass when appropriate.
+- Publish raw PNG and 24-bit DIB together. Optionally limit the clipboard copy for remote viewers while preserving full-resolution saves.
+- Pause or unassign all four shortcuts, optionally yield them to remote viewers, and move the drawer to either screen edge.
+- Fine-tune selections in one- or ten-pixel steps and copy images or text from recent captures.
+- Improve status feedback, text contrast, mixed-DPI positioning, long path support and recovery after display changes.
+- Add a four-language Modern Custom installer with offline license viewing, verified payloads, downgrade protection and an options-only retry. Existing silent switches remain supported.
+
 ## [1.2.0]
 
 - Extract text from the latest screenshot with the `[T]` button, a dedicated shortcut or the preview’s right-click menu. Recognition runs offline using Windows OCR.

@@ -124,13 +124,16 @@ $setupImage = Join-Path $stage ([IO.Path]::GetFileName($setup))
 $oldApp = Join-Path $stage 'previous-app.bak'
 $oldSetup = Join-Path $stage 'previous-setup.bak'
 try {
-    & $csc /nologo /warn:4 /target:winexe /optimize+ /codepage:65001 "/win32icon:$ico" "/out:$appImage" `
+    & $csc /nologo /warn:4 /target:winexe /optimize+ /codepage:65001 "/win32icon:$ico" "/win32manifest:$root\src\app.manifest" "/out:$appImage" `
         /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
         $extra (Join-Path $root 'src\Chalkak.cs') (Join-Path $root 'src\Lang.cs') (Join-Path $root 'src\Ocr.cs')
     if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
-    & $csc /nologo /warn:4 /target:winexe /optimize+ /codepage:65001 "/win32icon:$ico" "/out:$setupImage" `
-        "/resource:$appImage,app.exe" `
+    $appHash = Join-Path $stage 'app.sha256'
+    [IO.File]::WriteAllText($appHash, (Get-FileHash -LiteralPath $appImage -Algorithm SHA256).Hash, [Text.Encoding]::ASCII)
+
+    & $csc /nologo /warn:4 /target:winexe /optimize+ /codepage:65001 "/win32icon:$ico" "/win32manifest:$root\installer\setup.manifest" "/out:$setupImage" `
+        "/resource:$appImage,app.exe" "/resource:$appHash,app.sha256" `
         /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
         $extra (Join-Path $root 'src\Setup.cs') (Join-Path $root 'src\Lang.cs')
     if ($LASTEXITCODE -ne 0) { throw "setup build failed" }
@@ -152,6 +155,7 @@ try {
     Write-Host "built $out"
     Write-Host "built $setup"
 } finally {
+    [IO.File]::Delete((Join-Path $stage 'app.sha256'))
     [IO.File]::Delete($appImage)
     [IO.File]::Delete($setupImage)
     # Leave backups available if restoring a previous output also failed.

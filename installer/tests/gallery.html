@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>찰칵 v__VERSION__ · 설치 화면 검토</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0;background:#f2f0eb;color:#1f1e1c;font:14px/1.55 "Segoe UI","Malgun Gothic",sans-serif;word-break:keep-all}
+  main {max-width:982px;margin:0 auto;padding:38px 30px}
+  header,nav,footer,figcaption,.group,.row {display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  header,nav,footer,figcaption {justify-content:space-between}
+  .group {gap:4px;background:#e5e2da;padding:4px;border-radius:14px}
+  .mark {width:50px;aspect-ratio:1;border-radius:14px;display:grid;place-items:center;background:#1f1e1c}
+  h1,h2,p,figure {margin:0}
+  h1 {font-size:23px;letter-spacing:-.7px}
+  small,p,footer {color:#605d56;font-size:13px}
+  nav {margin:26px 0 20px;background:#fffefa;padding:12px 15px;border:1px solid #dedbd4;border-radius:18px}
+  button,select {border:none;font:inherit;font-weight:600;color:inherit;background:transparent;cursor:pointer;padding:7px 12px;border-radius:10px}
+  select {border:1px solid #cac7bf;background:#fffefa;padding:9px;min-width:190px}
+  button[aria-pressed=true] {background:#25241f;color:#fffefa}
+  button:not([aria-pressed=true]):hover {background:#d7d4cc}
+  :focus-visible {outline:3px solid #116252;outline-offset:2px}
+  #counter {font-variant-numeric:tabular-nums;min-width:54px;text-align:center}
+  section {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+  figure {background:#e4e1da;padding:16px 24px 25px;border-radius:19px}
+  figure+figure {background:#353633;color:#f5f2ee}
+  figcaption {margin-bottom:13px;font-weight:600;padding:0 4px}
+  figcaption span {font-size:12px;font-weight:400}
+  a {display:block;border-radius:12px;cursor:zoom-in}
+  img {display:block;width:100%;height:auto;aspect-ratio:392/488;border-radius:12px;box-shadow:0 7px 20px #15130c24}
+  footer {margin-top:20px}
+  @media (max-width:780px) {
+    main {padding:22px 14px}
+    nav {justify-content:center}
+    section {grid-template-columns:1fr}
+    figure {margin:0 auto;width:min(100%,440px)}
+    .row {gap:6px}
+  }
+</style>
+<main>
+  <header>
+    <div class="row">
+      <div class="mark"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+        <path d="M4 12V4h8m6 0h8v8m0 6v8h-8m-6 0H4v-8" fill="none" stroke="#f7f6f3" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg></div>
+      <div><h1>찰칵 설치 화면</h1><p>v__VERSION__ · Windows x64 · 4개 언어 · 20개 상태</p></div>
+    </div>
+    <small>PNG 160장 · 이미지 선택 시 원본 보기</small>
+  </header>
+  <nav aria-label="설치 화면 선택">
+    <div class="group" role="group" aria-label="언어">
+      <button data-code="ko">한국어</button>
+      <button data-code="en" lang="en">English</button>
+      <button data-code="zh" lang="zh">中文</button>
+      <button data-code="ja" lang="ja">日本語</button>
+    </div>
+    <select aria-label="화면 상태"></select>
+    <div class="row">
+      <button id="prev" aria-label="이전 화면">←</button>
+      <span id="counter" aria-live="polite"></span>
+      <button id="next" aria-label="다음 화면">→</button>
+    </div>
+  </nav>
+  <section aria-label="테마 비교">
+    <figure><figcaption>라이트<span>784 × 976</span></figcaption><a target="_blank" rel="noopener"><img data-theme="light" alt=""></a></figure>
+    <figure><figcaption>다크<span>784 × 976</span></figcaption><a target="_blank" rel="noopener"><img data-theme="dark" alt=""></a></figure>
+  </section>
+  <footer><span>← → 키로 전환 · 선택한 화면은 주소에 저장됩니다.</span><span>레이아웃 검사 __CHECKS__회 · 최저 대비 __CONTRAST__∶1</span></footer>
+</main>
+<script>
+  "use strict";
+  const states = __SCENES__;
+  const labels = [
+    "신규 설치","업데이트","다시 설치","다운그레이드 차단","라이선스",
+    "진행 1 · 파일 확인","진행 2 · 파일 설치","진행 3 · 옵션 적용",
+    "설치 완료","업데이트 완료","재설치 완료","파일 무결성 오류","임시 폴더 오류",
+    "앱 종료 시간 초과","설치 경로 충돌","옵션만 재시도","실행 오류","설치 중복 실행","일반 오류","상위 버전 감지"
+  ];
+  const languages = [...document.querySelectorAll("[data-code]")];
+  const selector = document.querySelector("select");
+  for (const [i, label] of labels.entries()) selector.add(new Option(label, states[i]));
+  function draw() {
+    const [code, state] = location.hash.slice(1).split("/");
+    const lang = languages.find(button => button.dataset.code === code) || languages[0];
+    selector.selectedIndex = Math.max(0, states.indexOf(state));
+    for (const button of languages) button.setAttribute("aria-pressed", button === lang);
+    document.querySelector("#counter").textContent = (selector.selectedIndex + 1) + " / " + states.length;
+    for (const image of document.images) {
+      const name = lang.dataset.code + "-" + image.dataset.theme + "-" + selector.value + ".png";
+      image.alt = lang.textContent + " · " + labels[selector.selectedIndex] + " · " + image.dataset.theme;
+      image.parentElement.href = image.src = name;
+    }
+  }
+  function select(index, code) {
+    const current = document.querySelector('[aria-pressed="true"]').dataset.code;
+    location.hash = (code || current) + "/" + states[(index + states.length) % states.length];
+  }
+  for (const button of languages) button.onclick = () => select(selector.selectedIndex, button.dataset.code);
+  selector.onchange = () => select(selector.selectedIndex);
+  document.querySelector("#prev").onclick = () => select(selector.selectedIndex - 1);
+  document.querySelector("#next").onclick = () => select(selector.selectedIndex + 1);
+  addEventListener("keydown", e => {
+    if (e.target === selector || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      select(selector.selectedIndex + (e.key === "ArrowLeft" ? -1 : 1));
+    }
+  });
+  addEventListener("hashchange", draw);
+  draw();
+</script>
+</html>

@@ -1,5 +1,6 @@
 # Build output (installers are distributed only via https://shrimpdev.win)
 dist/
+installer/target/
 *.exe
 *.msi
 *.zip

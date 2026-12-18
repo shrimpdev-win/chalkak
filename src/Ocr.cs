@@ -25,6 +25,12 @@ namespace Chalkak
 
             string baseDir = CaptureFolder.Resolve(captureFolder);
             if (locMode != 1) return baseDir;
+            // Reuse one existing localized folder, even after changing the UI language.
+            foreach (string name in L.Row("ocr_txt_subfolder"))
+            {
+                string existing = Path.Combine(baseDir, name);
+                if (Directory.Exists(existing)) return existing;
+            }
             if (!String.IsNullOrWhiteSpace(subfolderName) && subfolderName != "." && subfolderName != ".." &&
                 subfolderName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
             {
@@ -148,12 +154,14 @@ namespace Chalkak
         public readonly OcrStatus Status;
         public readonly OcrLanguageInfo[] Languages;
         public readonly int MaxImageDimension;
+        public readonly string AutomaticTag;
         public readonly int HResult;
-        public OcrCapabilities(OcrStatus status, OcrLanguageInfo[] languages, int maxImageDimension, int hresult)
+        public OcrCapabilities(OcrStatus status, OcrLanguageInfo[] languages, int maxImageDimension, int hresult, string automaticTag = null)
         {
             Status = status;
             Languages = languages ?? new OcrLanguageInfo[0];
             MaxImageDimension = maxImageDimension;
+            AutomaticTag = automaticTag;
             HResult = hresult;
         }
     }
@@ -285,7 +293,13 @@ namespace Chalkak
                                 result[i] = new OcrLanguageInfo(tag, name);
                             }
                         }
-                        return new OcrCapabilities(count == 0 ? OcrStatus.NoLanguage : OcrStatus.Ok, result, max, 0);
+                        if (count == 0) return new OcrCapabilities(OcrStatus.NoLanguage, result, max, 0);
+                        string automaticTag = null;
+                        // Probe the same Windows profile selection used by recognition, off the UI thread.
+                        using (ComPtr engine = SelectEngine(api, languages, count, null))
+                            if (engine != null)
+                                using (ComPtr language = engine.Get(7)) automaticTag = language.StringAt(6);
+                        return new OcrCapabilities(OcrStatus.Ok, result, max, 0, automaticTag);
                     }
                 }
                 finally { RoUninitialize(); }
@@ -425,14 +439,23 @@ namespace Chalkak
         [DllImport("combase.dll")] static extern int RoGetActivationFactory(IntPtr name, ref Guid iid, out IntPtr value);
         [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")] static extern void CopyMemory(IntPtr dest, IntPtr source, UIntPtr length);
 
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int GetPtr(IntPtr self, out IntPtr value);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int GetInt(IntPtr self, out int value);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int IndexPtr(IntPtr self, int index, out IntPtr value);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int InputPtr(IntPtr self, IntPtr input, out IntPtr value);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int CreateBitmap(IntPtr self, int format, int w, int h, int alpha, out IntPtr value);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int PlaneInfo(IntPtr self, int index, out Plane plane);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int ByteAccess(IntPtr self, out IntPtr data, out uint capacity);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int ActionFn(IntPtr self);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         delegate int WordRect(IntPtr self, out RectangleF value);
         [StructLayout(LayoutKind.Sequential)]
         struct Plane { public int Offset, Width, Height, Stride; }
@@ -516,9 +539,10 @@ namespace Chalkak
                 {
                     if (close)
                     {
-                        using (ComPtr closer = As(Closable)) Check(Method<ActionFn>(closer.P, 6)(closer.P));
+                        using (ComPtr closer = As(Closable)) Method<ActionFn>(closer.P, 6)(closer.P);
                     }
                 }
+                catch (Exception ex) { Trace.WriteLine(ex); } // Never mask the original failure on Close.
                 finally { Marshal.Release(P); TrackCom(-1); }
             }
         }
@@ -580,17 +604,26 @@ namespace Chalkak
                     string tag;
                     using (ComPtr language = engine.Get(7)) tag = language.StringAt(6);
                     if (request.State != OcrStatus.Ok) return Result(request.State, 0);
-                    ComPtr image;
-                    using (Bitmap prepared = PrepareBitmap(request.Bitmap, api.Number(6)))
-                        image = CopyBitmap(prepared ?? request.Bitmap);
-                    using (image)
+                    int limit = api.Number(6);
+                    for (int pass = 0; ; pass++)
                     {
-                        request.ReleaseBitmap();
-                        if (request.State != OcrStatus.Ok) return Result(request.State, 0);
-                        IntPtr op;
-                        Check(Method<InputPtr>(engine.P, 6)(engine.P, image.P, out op));
-                        using (ComPtr operation = new ComPtr(op, false))
-                            return AwaitRecognition(operation, request, tag);
+                        bool canRetry;
+                        ComPtr image;
+                        using (Bitmap prepared = PrepareBitmap(request.Bitmap, limit, pass != 0, out canRetry))
+                            image = CopyBitmap(prepared ?? request.Bitmap);
+                        using (image)
+                        {
+                            // Keep the original only while a second pass can still use it.
+                            if (!canRetry) request.ReleaseBitmap();
+                            if (request.State != OcrStatus.Ok) return Result(request.State, 0);
+                            IntPtr op;
+                            Check(Method<InputPtr>(engine.P, 6)(engine.P, image.P, out op));
+                            OcrResult result;
+                            using (ComPtr operation = new ComPtr(op, false))
+                                result = AwaitRecognition(operation, request, tag);
+                            if (!canRetry || result.Status != OcrStatus.NoText || request.State != OcrStatus.Ok)
+                                return result;
+                        }
                     }
                 }
             }
@@ -625,6 +658,7 @@ namespace Chalkak
                 Interlocked.Increment(ref NativeStarts);
 #endif
                 Stopwatch draining = null;
+                bool notified = false;
                 OcrStatus stopped = OcrStatus.Ok;
                 int status;
                 while ((status = info.Number(7)) == 0)
@@ -639,8 +673,17 @@ namespace Chalkak
 #endif
                         draining = Stopwatch.StartNew();
                     }
-                    if (draining != null && draining.ElapsedMilliseconds >= 100)
-                        request.Notify(Result(stopped, 0));
+                    if (draining != null)
+                    {
+                        if (!notified && draining.ElapsedMilliseconds >= 100)
+                        {
+                            notified = true;
+                            request.Notify(Result(stopped, 0));
+                        }
+                        // IAsyncInfo.Close is illegal while Started. Release our references and
+                        // let Finish clear the service slot even if the native engine stalls.
+                        if (draining.ElapsedMilliseconds >= 3000) return Result(stopped, 0);
+                    }
                     Thread.Sleep(5);
                 }
                 try
@@ -657,14 +700,14 @@ namespace Chalkak
                         return new OcrResult(outcome, text, raw, tag, 0);
                     }
                 }
-                finally { Check(Method<ActionFn>(info.P, 10)(info.P)); }
+                finally { Method<ActionFn>(info.P, 10)(info.P); }
             }
         }
 
         const int PixelBudget = 36000000;
 
         // A null return borrows the original. Only allocate a second GDI bitmap when needed.
-        static Bitmap PrepareBitmap(Bitmap original, int maxDim)
+        static Bitmap PrepareBitmap(Bitmap original, int maxDim, bool retry, out bool canRetry)
         {
             if (maxDim <= 0) throw new InvalidDataException("Invalid OCR image limit");
             int w = original.Width, h = original.Height;
@@ -672,8 +715,11 @@ namespace Chalkak
             double scale = Math.Min(1, (double)limit / Math.Max(w, h));
             scale = Math.Min(scale, Math.Sqrt(PixelBudget / ((double)w * h)));
             int pad = 0;
-            if (scale == 1 && (h <= 32 || w <= 64) && 2L * Math.Max(w, h) + 16 <= limit &&
-                (2L * w + 16) * (2L * h + 16) <= PixelBudget)
+            bool canDouble = scale == 1 && 2L * Math.Max(w, h) + 16 <= limit &&
+                (2L * w + 16) * (2L * h + 16) <= PixelBudget;
+            bool tiny = h <= 48 || w <= 96;
+            canRetry = !retry && !tiny && canDouble;
+            if (canDouble && (tiny || retry))
             {
                 scale = 2;
                 pad = 8;
@@ -698,9 +744,46 @@ namespace Chalkak
                     edges.SetWrapMode(WrapMode.TileFlipXY);
                     g.DrawImage(original, new Rectangle(pad, pad, dw, dh), 0, 0, w, h, GraphicsUnit.Pixel, edges);
                 }
+                if (retry) Sharpen(output);
                 return output;
             }
             catch { output.Dispose(); throw; }
+        }
+
+        // A 3x3 Gaussian unsharp mask. Preserve the unmodified neighbours in a three-row ring.
+        static void Sharpen(Bitmap bitmap)
+        {
+            int width = bitmap.Width, height = bitmap.Height;
+            BitmapData bits = bitmap.LockBits(new Rectangle(Point.Empty, bitmap.Size),
+                ImageLockMode.ReadWrite, PixelFormat.Format32bppRgb);
+            try
+            {
+                int length = checked(width * 4);
+                byte[] above = new byte[length], row = new byte[length], below = new byte[length], output = new byte[length];
+                Marshal.Copy(bits.Scan0, above, 0, length);
+                Marshal.Copy(IntPtr.Add(bits.Scan0, bits.Stride), row, 0, length);
+                for (int y = 1; y < height - 1; y++)
+                {
+                    Marshal.Copy(IntPtr.Add(bits.Scan0, (y + 1) * bits.Stride), below, 0, length);
+                    Buffer.BlockCopy(row, 0, output, 0, length);
+                    for (int x = 4; x < length - 4; x += 4)
+                    {
+                        for (int i = x; i < x + 3; i++)
+                        {
+                            int blur = above[i - 4] + 2 * above[i] + above[i + 4] +
+                                2 * (row[i - 4] + 2 * row[i] + row[i + 4]) +
+                                below[i - 4] + 2 * below[i] + below[i + 4];
+                            output[i] = (byte)Math.Max(0, Math.Min(255, 2 * row[i] - (blur + 8) / 16));
+                        }
+                    }
+                    Marshal.Copy(output, 0, IntPtr.Add(bits.Scan0, y * bits.Stride), length);
+                    byte[] reuse = above;
+                    above = row;
+                    row = below;
+                    below = reuse;
+                }
+            }
+            finally { bitmap.UnlockBits(bits); }
         }
 
         static Color CornerBackground(Bitmap bitmap)
@@ -806,7 +889,10 @@ namespace Chalkak
 
         static bool Cjk(int c)
         {
-            return c == 0x3005 || c == 0x3007 || (c >= 0x1100 && c <= 0x11ff) || (c >= 0x3040 && c <= 0x30ff) ||
+            return (c >= 0x3001 && c <= 0x301f) || (c >= 0x3030 && c <= 0x303f) ||
+                   (c >= 0xff01 && c <= 0xff0f) || (c >= 0xff1a && c <= 0xff20) ||
+                   (c >= 0xff3b && c <= 0xff40) || (c >= 0xff5b && c <= 0xff65) ||
+                   (c >= 0x1100 && c <= 0x11ff) || (c >= 0x3040 && c <= 0x30ff) ||
                    (c >= 0x3130 && c <= 0x318f) || (c >= 0x31f0 && c <= 0x31ff) ||
                    (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
                    (c >= 0xa960 && c <= 0xa97f) || (c >= 0xac00 && c <= 0xd7a3) ||
@@ -971,6 +1057,9 @@ namespace Chalkak
             try
             {
                 string first = OcrTextStore.Save(sub, firstText, false, now);
+                if (OcrTextStore.ResolveFolder(folder, 1, null, "Text") != sub ||
+                    OcrTextStore.ResolveFolder(folder, 2, null, "Text") != folder)
+                    throw new InvalidDataException("OCR folder language change or unset custom folder");
                 string second = OcrTextStore.Save(sub, secondText, false, now);
                 if (first != Path.Combine(sub, "2026-03-04 09.08.07.txt") ||
                     second != Path.Combine(sub, "2026-03-04 09.08.07 (2).txt") ||
@@ -1006,8 +1095,32 @@ namespace Chalkak
             finally { Directory.Delete(folder, true); }
         }
 
+        static void CheckPreprocessing()
+        {
+            bool retry;
+            using (Bitmap tiny = new Bitmap(120, 48, PixelFormat.Format24bppRgb))
+            using (Bitmap scaled = PrepareBitmap(tiny, 1024, false, out retry))
+                if (retry || scaled == null || scaled.Size != new Size(256, 112))
+                    throw new InvalidDataException("Tiny OCR scale / padding");
+            using (Bitmap normal = new Bitmap(128, 64, PixelFormat.Format32bppRgb))
+            {
+                using (Bitmap original = PrepareBitmap(normal, 1024, false, out retry))
+                    if (!retry || original != null) throw new InvalidDataException("Unnecessary first-pass processing");
+                using (Bitmap limited = PrepareBitmap(normal, 256, false, out retry))
+                    if (retry || limited != null) throw new InvalidDataException("OCR dimension cap");
+                using (Bitmap enhanced = PrepareBitmap(normal, 1024, true, out retry))
+                    if (retry || enhanced == null || enhanced.Size != new Size(272, 144) ||
+                        enhanced.GetPixel(0, 0).R != 0) throw new InvalidDataException("OCR second pass");
+                normal.SetPixel(32, 32, Color.FromArgb(100, 100, 100));
+                Sharpen(normal);
+                if (normal.GetPixel(32, 32).R != 175 || normal.GetPixel(31, 31).R != 0)
+                    throw new InvalidDataException("OCR unsharp mask");
+            }
+        }
+
         public static string SelfTest()
         {
+            CheckPreprocessing();
             CheckTextStore();
             CheckSpacing("한글", 1, "한", "글");
             CheckSpacing("日本", 1, "日", "本");
@@ -1016,6 +1129,9 @@ namespace Chalkak
             CheckSpacing("二〇二六", 1, "二", "〇", "二", "六");
             CheckSpacing("二 〇 二 六", 8, "二", "〇", "二", "六");
             CheckSpacing("かな", 1, "か", "な");
+            CheckSpacing("「日本」、中国。", 1, "「", "日", "本", "」", "、", "中", "国", "。");
+            CheckSpacing("中，文！？", 1, "中", "，", "文", "！", "？");
+            CheckSpacing("本 。", 8, "本", "。");
             CheckSpacing("𠀀中", 1, "𠀀", "中");
             CheckSpacing("할 수 있다", 8, "할", "수", "있다");
             CheckSpacing("10 mm", 1, "10", "mm");
@@ -1030,14 +1146,25 @@ namespace Chalkak
                     CheckImage(service, Sample(false, PixelFormat.Format32bppRgb), null, OcrStatus.NoLanguage);
                     return "PASS (no language pack installed)";
                 }
-                if (caps.Status != OcrStatus.Ok || caps.MaxImageDimension <= 0 || caps.Languages.Length == 0)
+                if (caps.Status != OcrStatus.Ok || caps.MaxImageDimension <= 0 || caps.Languages.Length == 0 ||
+                    String.IsNullOrEmpty(caps.AutomaticTag))
                     throw new InvalidDataException("OCR probe: " + caps.Status + ", HRESULT " + caps.HResult.ToString("X8"));
+#if OCR_VERIFY
+                int before = NativeStarts;
+#endif
+                CheckImage(service, new Bitmap(160, 80, PixelFormat.Format24bppRgb), null, OcrStatus.NoText);
+#if OCR_VERIFY
+                if (NativeStarts != before + 2) throw new InvalidDataException("Expected one NoText retry");
+#endif
                 CheckImage(service, Sample(false, PixelFormat.Format32bppRgb), null, OcrStatus.Ok);
+#if OCR_VERIFY
+                if (NativeStarts != before + 3) throw new InvalidDataException("Retried a successful OCR");
+#endif
                 CheckImage(service, Sample(true, PixelFormat.Format32bppRgb), null, OcrStatus.Ok);
                 CheckImage(service, Sample(false, PixelFormat.Format24bppRgb), caps.Languages[0].Tag, OcrStatus.Ok);
                 CheckImage(service, Sample(true, PixelFormat.Format32bppArgb), null, OcrStatus.Ok, "12345");
                 CheckImage(service, Sample(false, PixelFormat.Format32bppPArgb), null, OcrStatus.Ok, "12345");
-                return "PASS (UTF-8 text storage, spacing including U+3005/U+3007, text elements, probe, light/dark/24bpp OCR, transparent white/black 12345, bitmap ownership)";
+                return "PASS (UTF-8 text storage, CJK punctuation and U+3005/U+3007, text elements, probe, light/dark/24bpp OCR, transparent white/black 12345, NoText retry, bitmap ownership)";
             }
         }
     }

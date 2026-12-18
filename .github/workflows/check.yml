@@ -8,15 +8,39 @@ permissions:
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - name: Build release
+      - name: Set up Node.js for offline browser tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install Rust checks
         shell: powershell
-        run: .\build.ps1
+        run: rustup component add rustfmt clippy
+      - name: Build and verify the Modern Custom installer
+        shell: powershell
+        run: .\scripts\build-modern-installer.ps1
       - name: Verify release
         shell: powershell
-        run: .\tests\Verify-Release.ps1
+        run: .\tests\Verify-Release.ps1 -RequireModern
+      - name: Check clipboard transactions
+        shell: powershell
+        run: .\tests\Verify-Clipboard.ps1
+      - name: Check app and command routing
+        shell: powershell
+        run: .\tests\Verify-App.ps1
+      - name: Exercise isolated upgrades, repair and removal
+        shell: powershell
+        run: .\tests\Verify-Setup.ps1
+      - name: Check installer formatting
+        run: cargo fmt --manifest-path installer/Cargo.toml -- --check
+      - name: Lint installer
+        run: cargo clippy --manifest-path installer/Cargo.toml --locked -- -D warnings
+      - name: Test installer
+        run: cargo test --manifest-path installer/Cargo.toml --locked
+      - name: Audit four languages, both themes and every wizard state
+        run: node installer/tests/wizard.cjs
       - name: Build debug
         shell: powershell
         run: .\build.ps1 -Debug
